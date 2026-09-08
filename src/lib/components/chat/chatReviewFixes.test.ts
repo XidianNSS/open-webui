@@ -29,8 +29,8 @@ describe('isEdgeCloudModelEnabled', () => {
 		expect(isEdgeCloudModelEnabled([], '')).toBe(false);
 	});
 
-	it('preserves legacy behavior when the selected model id is not loaded yet', () => {
-		expect(isEdgeCloudModelEnabled([], 'missing')).toBe(true);
+	it('fails closed when the selected model id is not in the filtered runtime catalog', () => {
+		expect(isEdgeCloudModelEnabled([], 'missing')).toBe(false);
 	});
 
 	it('preserves legacy behavior when collab metadata is missing', () => {
@@ -130,6 +130,8 @@ describe('shared chat model normalization', () => {
 		expect(sharedChatPage).toContain(
 			"import { normalizeSelectedModels } from '$lib/components/chat/chatReviewFixes';"
 		);
-		expect(sharedChatPage).toContain('selectedModels = normalizeSelectedModels(chatContent?.models);');
+		expect(sharedChatPage).toContain(
+			'selectedModels = normalizeSelectedModels(chatContent?.models);'
+		);
 	});
 });

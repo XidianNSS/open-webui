@@ -1,9 +1,24 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
+	import { toast } from 'svelte-sonner';
 	import CollabLayerSplitPanel from '$lib/components/collab/CollabLayerSplitPanel.svelte';
 	import { chatId } from '$lib/stores';
-	import { collabState } from '$lib/stores/collab';
+	import { closeCollabSession, collabState } from '$lib/stores/collab';
+
+	let closing = false;
+
+	const endCollaboration = async () => {
+		closing = true;
+		try {
+			await closeCollabSession();
+			toast.success('边云协同会话已结束，运行资源将由调度服务回收');
+		} catch (error) {
+			toast.error(error instanceof Error ? error.message : '关闭协同会话失败');
+		} finally {
+			closing = false;
+		}
+	};
 
 	const getReturnPath = () => {
 		const returnTo = $page.url.searchParams.get('returnTo') ?? '';
@@ -20,9 +35,21 @@
 	};
 </script>
 
-<div class="h-screen max-h-[100dvh] w-full min-w-0 flex-1 overflow-y-auto bg-white dark:bg-[#0B1220]">
+<div
+	class="h-screen max-h-[100dvh] w-full min-w-0 flex-1 overflow-y-auto bg-white dark:bg-[#0B1220]"
+>
 	{#if $collabState.enabled}
 		<div class="mx-auto max-w-[1680px] px-6 py-5 md:px-10 md:py-6">
+			<div class="mb-3 flex justify-end">
+				<button
+					type="button"
+					class="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600 transition hover:border-red-200 hover:text-red-600 disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-300 dark:hover:border-red-400/30 dark:hover:text-red-300"
+					on:click={endCollaboration}
+					disabled={closing}
+				>
+					{closing ? '正在结束…' : '结束协同并释放资源'}
+				</button>
+			</div>
 			<CollabLayerSplitPanel />
 		</div>
 	{:else}

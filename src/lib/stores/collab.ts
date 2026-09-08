@@ -9,7 +9,13 @@ export type CollabPhase =
 	| 'ready'
 	| 'failed';
 
-export type BackendTaskStatus = 'idle' | 'accepted' | 'running' | 'completed' | 'failed';
+export type BackendTaskStatus =
+	| 'idle'
+	| 'accepted'
+	| 'rejected'
+	| 'running'
+	| 'completed'
+	| 'failed';
 export type BackendTaskPhase = 'idle' | 'strategy' | 'loading' | 'completed';
 
 export interface BackendTask {
@@ -31,6 +37,12 @@ export interface BackendTask {
 	cloud_status?: string;
 	edge_message?: string;
 	cloud_message?: string;
+	queue_status?: string;
+	queue_position?: number | null;
+	runtime_binding_id?: string | null;
+	edge_slot_id?: string | null;
+	cloud_slot_id?: string | null;
+	allocated_cloud_slot_id?: string | null;
 	error_detail?: string | null;
 	created_at?: string;
 	updated_at?: string;
@@ -73,6 +85,20 @@ export interface SessionInitResponse {
 	message?: string;
 }
 
+export interface ScheduleModelCatalogEntry {
+	model_type: string;
+	runtime_model_type: string;
+	architecture: string;
+	capability: string;
+	capabilities: string[];
+	deployment_mode: string;
+	strategy_kind: string;
+}
+
+export interface RuntimeModelLike {
+	id?: string;
+}
+
 export interface CollabNodeState {
 	name: string;
 	device: string;
@@ -99,6 +125,11 @@ export interface CollabState {
 	backendStatus: BackendTaskStatus;
 	backendPhase: BackendTaskPhase;
 	message: string;
+	queueStatus: string | null;
+	queuePosition: number | null;
+	runtimeBindingId: string | null;
+	edgeSlotId: string | null;
+	cloudSlotId: string | null;
 
 	edge: CollabNodeState;
 	cloud: CollabNodeState;
@@ -133,6 +164,38 @@ type MockFailStage = 'none' | 'login' | 'session_init' | 'trigger' | 'strategy' 
 
 const isBrowser = typeof window !== 'undefined';
 
+const normalizeModelKey = (value: string | null | undefined) => (value ?? '').trim().toLowerCase();
+
+export const findScheduleModelEntry = (
+	catalog: ScheduleModelCatalogEntry[],
+	modelId: string
+): ScheduleModelCatalogEntry | null => {
+	const key = normalizeModelKey(modelId);
+	if (!key) return null;
+
+	return (
+		catalog.find(
+			(entry) =>
+				normalizeModelKey(entry.model_type) === key ||
+				normalizeModelKey(entry.runtime_model_type) === key
+		) ?? null
+	);
+};
+
+export const modelSupportsCapability = (
+	entry: ScheduleModelCatalogEntry | null | undefined,
+	capability: string
+) => Boolean(entry?.capabilities?.includes(capability));
+
+export const filterRuntimeModelsByCapability = <T extends RuntimeModelLike>(
+	models: T[],
+	catalog: ScheduleModelCatalogEntry[],
+	capability: string
+): T[] =>
+	models.filter((model) =>
+		modelSupportsCapability(findScheduleModelEntry(catalog, model.id ?? ''), capability)
+	);
+
 const isIpv4 = (value: string) => {
 	return /^(25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)){3}$/.test(
 		value
@@ -145,16 +208,12 @@ const getRuntimeHostname = () => {
 };
 
 const resolveEdgeDeviceIp = () => {
-	const configuredEdgeIp = (import.meta.env.VITE_EDGE_DEVICE_IP ?? '').trim();
-	if (configuredEdgeIp) {
-		return configuredEdgeIp;
-	}
-
 	const runtimeHost = getRuntimeHostname();
 	if (runtimeHost && isIpv4(runtimeHost) && runtimeHost !== '127.0.0.1') {
 		return runtimeHost;
 	}
-	return '';
+
+	return (import.meta.env.VITE_EDGE_DEVICE_IP ?? '').trim();
 };
 
 const resolveApiBase = () => {
@@ -333,6 +392,16 @@ const extractErrorMessage = (data: any, fallback: string) => {
 	return data?.detail || data?.message || data?.error_detail || fallback;
 };
 
+class CloudApiError extends Error {
+	status: number;
+
+	constructor(status: number, message: string) {
+		super(message);
+		this.name = 'CloudApiError';
+		this.status = status;
+	}
+}
+
 const createDefaultSplit = (cutLayer = 16, totalLayers = 32) => {
 	const safeTotalLayers = Math.max(totalLayers, 1);
 	const safeCutLayer = clamp(Math.round(cutLayer), 0, safeTotalLayers);
@@ -374,10 +443,15 @@ const initialState: CollabState = {
 	backendStatus: 'idle',
 	backendPhase: 'idle',
 	message: '',
+	queueStatus: null,
+	queuePosition: null,
+	runtimeBindingId: null,
+	edgeSlotId: null,
+	cloudSlotId: null,
 
 	edge: {
 		name: '边端模型',
-		device: 'Edge-A',
+		device: '边端设备',
 		progress: 0,
 		status: '',
 		strategyProgress: 0,
@@ -388,7 +462,7 @@ const initialState: CollabState = {
 	},
 	cloud: {
 		name: '云端模型',
-		device: 'Cloud-B',
+		device: '云端设备',
 		progress: 0,
 		status: '',
 		strategyProgress: 0,
@@ -407,6 +481,7 @@ const initialState: CollabState = {
 };
 
 export const collabState = writable<CollabState>({ ...initialState });
+export const scheduleModelCatalog = writable<ScheduleModelCatalogEntry[]>([]);
 
 let pollTimer: number | null = null;
 const TASK_POLL_INTERVAL_MS = 1000;
@@ -424,6 +499,13 @@ let progressTargets = {
 	cloud: 0
 };
 let taskStatusEventSource: EventSource | null = null;
+let scheduleCatalogPromise: Promise<ScheduleModelCatalogEntry[]> | null = null;
+let heartbeatTimer: number | null = null;
+let lifecycleInstalled = false;
+let preparationGeneration = 0;
+const SESSION_HEARTBEAT_INTERVAL_MS = 30 * 60 * 1000;
+const TASK_READY_TIMEOUT_MS = 15 * 60 * 1000;
+const MAX_CONSECUTIVE_STATUS_FAILURES = 12;
 
 const clearProgressAnimation = () => {
 	if (!isBrowser || progressAnimationTimer === null) return;
@@ -528,6 +610,7 @@ const stopTaskStatusUpdates = () => {
 };
 
 export const resetCollabState = () => {
+	preparationGeneration += 1;
 	stopTaskStatusUpdates();
 	clearProgressAnimation();
 	strategyLoadedTaskIds.clear();
@@ -599,6 +682,133 @@ const getAuthorizedHeaders = (options?: { includeSessionId?: boolean }) => {
 	}
 
 	return headers;
+};
+
+export const loadScheduleModelCatalog = async (
+	options: { force?: boolean } = {}
+): Promise<ScheduleModelCatalogEntry[]> => {
+	if (!isBrowser) return [];
+
+	const cached = get(scheduleModelCatalog);
+	if (!options.force && cached.length > 0) return cached;
+	if (scheduleCatalogPromise) return scheduleCatalogPromise;
+
+	scheduleCatalogPromise = (async () => {
+		const res = await fetch(`${API_BASE}/schedule/models`, {
+			headers: getAuthorizedHeaders()
+		});
+		const data = await parseJsonSafely(res);
+
+		if (res.status === 401) {
+			throw new Error('OpenWebUI token 无效或已过期，无法加载可调度模型');
+		}
+		if (!res.ok || !Array.isArray(data)) {
+			throw new Error(extractErrorMessage(data, '获取可调度模型失败'));
+		}
+
+		const catalog = data.filter((entry): entry is ScheduleModelCatalogEntry =>
+			Boolean(
+				entry &&
+				typeof entry.model_type === 'string' &&
+				typeof entry.runtime_model_type === 'string' &&
+				Array.isArray(entry.capabilities)
+			)
+		);
+		scheduleModelCatalog.set(catalog);
+		return catalog;
+	})();
+
+	try {
+		return await scheduleCatalogPromise;
+	} finally {
+		scheduleCatalogPromise = null;
+	}
+};
+
+export const heartbeatSession = async (): Promise<boolean> => {
+	if (!isBrowser) return false;
+	const sessionId = getSessionId();
+	if (!sessionId) return false;
+
+	const res = await fetch(`${API_BASE}/session/heartbeat`, {
+		method: 'POST',
+		headers: {
+			'Content-Type': 'application/json',
+			...getAuthorizedHeaders()
+		},
+		body: JSON.stringify({ session_id: sessionId })
+	});
+	const data = await parseJsonSafely(res);
+
+	if ([401, 403, 404].includes(res.status)) {
+		clearSession();
+		throw new Error(extractErrorMessage(data, '协同会话已失效，请重新初始化'));
+	}
+	if (!res.ok) {
+		throw new Error(extractErrorMessage(data, '协同会话心跳失败'));
+	}
+
+	setRuntimeSessionId(sessionId);
+	return true;
+};
+
+const heartbeatWhenActive = () => {
+	if (!isBrowser || document.visibilityState === 'hidden' || !getSessionId()) return;
+	void heartbeatSession().catch((error) => {
+		console.warn('协同会话心跳失败，将在下一周期重试:', error);
+	});
+};
+
+export const installCollabLifecycle = () => {
+	if (!isBrowser || lifecycleInstalled) return () => undefined;
+	lifecycleInstalled = true;
+
+	const onVisibilityChange = () => heartbeatWhenActive();
+	const onOnline = () => heartbeatWhenActive();
+	document.addEventListener('visibilitychange', onVisibilityChange);
+	window.addEventListener('online', onOnline);
+	heartbeatTimer = window.setInterval(heartbeatWhenActive, SESSION_HEARTBEAT_INTERVAL_MS);
+	heartbeatWhenActive();
+
+	return () => {
+		document.removeEventListener('visibilitychange', onVisibilityChange);
+		window.removeEventListener('online', onOnline);
+		if (heartbeatTimer !== null) {
+			window.clearInterval(heartbeatTimer);
+			heartbeatTimer = null;
+		}
+		lifecycleInstalled = false;
+	};
+};
+
+export const closeCollabSession = async (
+	options: { suppressErrors?: boolean } = {}
+): Promise<void> => {
+	const sessionId = getSessionId();
+	let closeError: Error | null = null;
+
+	if (isBrowser && sessionId && getOpenWebUIToken()) {
+		try {
+			const res = await fetch(`${API_BASE}/session/close`, {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					...getAuthorizedHeaders()
+				},
+				body: JSON.stringify({ session_id: sessionId })
+			});
+			const data = await parseJsonSafely(res);
+			if (!res.ok) {
+				closeError = new Error(extractErrorMessage(data, '关闭协同会话失败'));
+			}
+		} catch (error) {
+			closeError = error instanceof Error ? error : new Error('关闭协同会话失败');
+		}
+	}
+
+	clearSession();
+	resetCollabState();
+	if (closeError && !options.suppressErrors) throw closeError;
 };
 
 const inferUiPhase = (task: BackendTask): CollabPhase => {
@@ -758,6 +968,11 @@ export const applyTaskToStore = (task: BackendTask) => {
 		backendStatus: task.status,
 		backendPhase: task.phase,
 		message: task.message ?? '',
+		queueStatus: task.queue_status ?? null,
+		queuePosition: task.queue_position ?? null,
+		runtimeBindingId: task.runtime_binding_id ?? null,
+		edgeSlotId: task.edge_slot_id ?? null,
+		cloudSlotId: task.allocated_cloud_slot_id ?? task.cloud_slot_id ?? null,
 		error: task.error_detail ?? null,
 		edge: {
 			...s.edge,
@@ -1158,11 +1373,11 @@ export const getTaskStatus = async (taskId: string) => {
 	const data = await parseJsonSafely(res);
 
 	if (res.status === 401) {
-		throw new Error('OpenWebUI token 无效或已过期，请重新登录 OpenWebUI');
+		throw new CloudApiError(401, 'OpenWebUI token 无效或已过期，请重新登录 OpenWebUI');
 	}
 
 	if (!res.ok) {
-		throw new Error(extractErrorMessage(data, '获取任务状态失败'));
+		throw new CloudApiError(res.status, extractErrorMessage(data, '获取任务状态失败'));
 	}
 
 	return data as BackendTask;
@@ -1222,6 +1437,54 @@ const ensureTaskStrategyLoaded = (taskId: string) => {
 		.finally(() => {
 			strategyLoadingTaskIds.delete(taskId);
 		});
+};
+
+const waitForTaskReady = async (taskId: string, generation: number): Promise<BackendTask> => {
+	const deadline = Date.now() + TASK_READY_TIMEOUT_MS;
+	let consecutiveFailures = 0;
+
+	while (Date.now() < deadline) {
+		if (generation !== preparationGeneration) {
+			throw new Error('协同准备已被新的模型任务取代');
+		}
+
+		try {
+			const task = await getTaskStatus(taskId);
+			consecutiveFailures = 0;
+			applyTaskToStore(task);
+
+			if (task.phase === 'loading' || task.phase === 'completed') {
+				ensureTaskStrategyLoaded(task.task_id);
+			}
+			if (task.status === 'completed') return task;
+			if (task.status === 'failed') {
+				throw new CloudApiError(409, task.error_detail || task.message || '协同任务失败');
+			}
+
+			await wait(TASK_POLL_INTERVAL_MS);
+		} catch (error) {
+			if (error instanceof CloudApiError && [401, 403, 404, 409].includes(error.status)) {
+				throw error;
+			}
+
+			consecutiveFailures += 1;
+			if (consecutiveFailures >= MAX_CONSECUTIVE_STATUS_FAILURES) {
+				throw new Error(`任务状态连续 ${consecutiveFailures} 次获取失败，请检查网络后重试`);
+			}
+
+			collabState.update((state) => ({
+				...state,
+				message: `状态连接中断，正在重试（${consecutiveFailures}/${MAX_CONSECUTIVE_STATUS_FAILURES}）`,
+				network: {
+					...state.network,
+					status: 'disconnected'
+				}
+			}));
+			await wait(Math.min(1000 * 2 ** Math.min(consecutiveFailures - 1, 3), 5000));
+		}
+	}
+
+	throw new Error('模型准备超时，请稍后重试或结束当前协同会话');
 };
 
 export const startTaskPolling = (taskId: string) => {
@@ -1340,6 +1603,11 @@ const createTaskFromState = (state: CollabState): BackendTask | null => {
 		cloud_runtime_load_progress: state.cloud.runtimeLoadProgress,
 		edge_status: state.edge.status,
 		cloud_status: state.cloud.status,
+		queue_status: state.queueStatus ?? undefined,
+		queue_position: state.queuePosition,
+		runtime_binding_id: state.runtimeBindingId,
+		edge_slot_id: state.edgeSlotId,
+		cloud_slot_id: state.cloudSlotId,
 		error_detail: state.error
 	};
 };
@@ -1359,38 +1627,59 @@ export const startRealCollabPreparation = async (
 		edgeStorageLimitGb?: number;
 	}
 ) => {
-	const currentState = get(collabState);
-	const existingTask = createTaskFromState(currentState);
+	const requestedModelKey = normalizeModelKey(modelType);
+	if (!requestedModelKey) throw new Error('未指定需要调度的模型');
 
 	if (
-		existingTask &&
-		currentState.enabled &&
-		currentState.backendStatus !== 'failed' &&
-		currentState.split?.modelType === modelType
+		activePreparationModelType &&
+		normalizeModelKey(activePreparationModelType) === requestedModelKey &&
+		activePreparationPromise
 	) {
-		if (
-			currentState.backendStatus !== 'completed' &&
-			!hasActiveTaskStatusUpdates() &&
-			currentState.taskId
-		) {
-			startTaskStatusUpdates(currentState.taskId);
-		}
-
-		return existingTask;
-	}
-
-	if (activePreparationModelType === modelType && activePreparationPromise) {
 		return activePreparationPromise;
 	}
 
 	activePreparationModelType = modelType;
-	activePreparationPromise = (async () => {
+	const preparationPromise = (async () => {
+		const catalog = await loadScheduleModelCatalog();
+		const catalogEntry = findScheduleModelEntry(catalog, modelType);
+		if (!catalogEntry) {
+			throw new Error(`模型 ${modelType} 不在当前正式调度目录中`);
+		}
+		const canonicalModelType = catalogEntry.model_type;
+		const currentState = get(collabState);
+		const existingTask = createTaskFromState(currentState);
+		const existingModelMatches =
+			normalizeModelKey(currentState.split?.modelType) === normalizeModelKey(canonicalModelType) ||
+			normalizeModelKey(currentState.split?.modelType) ===
+				normalizeModelKey(catalogEntry.runtime_model_type);
+
+		if (
+			existingTask &&
+			currentState.enabled &&
+			existingModelMatches &&
+			currentState.backendStatus === 'completed'
+		) {
+			return existingTask;
+		}
+
 		stopTaskStatusUpdates();
 		strategyLoadedTaskIds.clear();
 		strategyLoadingTaskIds.clear();
+		const generation = ++preparationGeneration;
 
-		const totalLayers = Math.max(payload?.totalLayers ?? 32, 1);
-		const cutLayer = clamp(Math.round(payload?.cutLayer ?? 16), 0, totalLayers);
+		if (
+			existingTask &&
+			currentState.enabled &&
+			existingModelMatches &&
+			!['failed', 'completed'].includes(currentState.backendStatus)
+		) {
+			return await waitForTaskReady(existingTask.task_id, generation);
+		}
+
+		const defaultTotalLayers = catalogEntry.architecture === 'bert' ? 12 : 28;
+		const totalLayers = Math.max(payload?.totalLayers ?? defaultTotalLayers, 1);
+		const defaultCutLayer = catalogEntry.architecture === 'bert' ? 0 : Math.round(totalLayers / 2);
+		const cutLayer = clamp(Math.round(payload?.cutLayer ?? defaultCutLayer), 0, totalLayers);
 		const { edgePercent, cloudPercent } = normalizeSplitPercents({
 			edgePercent: payload?.edgePercent,
 			cloudPercent: payload?.cloudPercent,
@@ -1399,7 +1688,7 @@ export const startRealCollabPreparation = async (
 		});
 
 		const session = await initSession();
-		const task = await triggerScheduleTask(modelType);
+		const task = await triggerScheduleTask(canonicalModelType);
 
 		collabState.update((s) => ({
 			...s,
@@ -1415,11 +1704,17 @@ export const startRealCollabPreparation = async (
 			backendStatus: task.status,
 			backendPhase: task.phase,
 			message: task.message ?? session.message ?? '任务已受理，开始计算切分策略',
+			queueStatus: task.queue_status ?? null,
+			queuePosition: task.queue_position ?? null,
+			runtimeBindingId: task.runtime_binding_id ?? null,
+			edgeSlotId: task.edge_slot_id ?? null,
+			cloudSlotId: task.allocated_cloud_slot_id ?? task.cloud_slot_id ?? null,
 			error: null,
 			edge: {
 				...s.edge,
-				name: payload?.edgeModel ?? s.edge.name,
-				device: payload?.edgeDevice ?? session.edge_device?.name ?? s.edge.device,
+				name: payload?.edgeModel ?? catalogEntry.runtime_model_type,
+				device:
+					payload?.edgeDevice ?? session.edge_device?.name ?? session.edge_device?.ip ?? '边端设备',
 				progress: 0,
 				status: '等待切分策略',
 				strategyProgress: 0,
@@ -1430,8 +1725,12 @@ export const startRealCollabPreparation = async (
 			},
 			cloud: {
 				...s.cloud,
-				name: payload?.cloudModel ?? s.cloud.name,
-				device: payload?.cloudDevice ?? session.cloud_device?.name ?? s.cloud.device,
+				name: payload?.cloudModel ?? catalogEntry.runtime_model_type,
+				device:
+					payload?.cloudDevice ??
+					session.cloud_device?.name ??
+					session.cloud_device?.ip ??
+					'云端设备',
 				progress: 0,
 				status: '等待切分策略',
 				strategyProgress: 0,
@@ -1452,7 +1751,7 @@ export const startRealCollabPreparation = async (
 				edgeHeadCountTotal: undefined,
 				cloudHeadCountTotal: undefined,
 				totalHeadCount: undefined,
-				modelType,
+				modelType: canonicalModelType,
 				layerPartitions: []
 			},
 			network: {
@@ -1463,13 +1762,29 @@ export const startRealCollabPreparation = async (
 		}));
 
 		applyTaskToStore(task);
-		startTaskStatusUpdates(task.task_id);
-		return task;
+		return await waitForTaskReady(task.task_id, generation);
 	})();
+	activePreparationPromise = preparationPromise;
 
 	try {
-		return await activePreparationPromise;
+		return await preparationPromise;
+	} catch (error) {
+		const message = error instanceof Error ? error.message : '协同任务准备失败';
+		if (!message.includes('已被新的模型任务取代')) {
+			collabState.update((state) => ({
+				...state,
+				enabled: true,
+				phase: 'failed',
+				message,
+				error: message,
+				network: { ...state.network, status: 'disconnected' }
+			}));
+		}
+		throw error;
 	} finally {
-		activePreparationPromise = null;
+		if (activePreparationPromise === preparationPromise) {
+			activePreparationPromise = null;
+			activePreparationModelType = null;
+		}
 	}
 };

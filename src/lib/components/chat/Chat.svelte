@@ -119,8 +119,9 @@
 
 	import {
 		collabState,
-		hasStoredCloudToken,
-		initSession,
+		findScheduleModelEntry,
+		modelSupportsCapability,
+		scheduleModelCatalog,
 		startRealCollabPreparation,
 		resetCollabState
 	} from '$lib/stores/collab';
@@ -226,7 +227,9 @@
 
 		const parentUserMessage = history.messages?.[message.parentId];
 		const previousAssistantMessage =
-			parentUserMessage?.parentId != null ? history.messages?.[parentUserMessage.parentId] : undefined;
+			parentUserMessage?.parentId != null
+				? history.messages?.[parentUserMessage.parentId]
+				: undefined;
 
 		const sanitizedByAssistant = sliceCiphertextAfterMarker(
 			currentPromptCiphertext,
@@ -276,11 +279,14 @@
 	}
 
 	const isEdgeCloudModelId = (modelId: string = '') => {
-		return isEdgeCloudModelEnabled($models, modelId);
+		const entry = findScheduleModelEntry($scheduleModelCatalog, modelId);
+		return (
+			isEdgeCloudModelEnabled($models, modelId) && modelSupportsCapability(entry, 'generation')
+		);
 	};
 
 	const resolveBackendModelType = (modelId: string = ''): string | null => {
-		return modelId || null;
+		return findScheduleModelEntry($scheduleModelCatalog, modelId)?.model_type ?? null;
 	};
 
 	const COLLAB_PREPARED_MODEL_ID_KEY = 'collabPreparedModelId';
@@ -352,7 +358,8 @@
 
 		if (
 			$collabState.enabled &&
-			$collabState.backendStatus !== 'failed' &&
+			$collabState.backendStatus === 'completed' &&
+			$collabState.phase === 'ready' &&
 			collabPreparedModelId === primaryModelId
 		) {
 			return;
@@ -367,50 +374,65 @@
 	};
 
 	const ensureCollabReadyForSelectedModel = async () => {
+		const selectedRuntimeModels = selectedModels.filter(
+			(modelId) => typeof modelId === 'string' && modelId.length > 0
+		);
+		if (selectedRuntimeModels.length > 1) {
+			toast.error('边云协同一次只能运行一个模型，请只保留一个已选模型');
+			return false;
+		}
+
 		const primaryModelId =
 			atSelectedModel?.id ??
 			selectedModels.find((modelId) => typeof modelId === 'string' && modelId.length > 0) ??
 			'';
 
-		if (!primaryModelId || !isEdgeCloudModelId(primaryModelId)) {
+		if (!primaryModelId) {
 			return true;
 		}
 
+		const catalogEntry = findScheduleModelEntry($scheduleModelCatalog, primaryModelId);
+		if (catalogEntry && !modelSupportsCapability(catalogEntry, 'generation')) {
+			toast.info('BERT 用于向量和文本分类，正在打开 BERT 工作台');
+			await goto('/bert');
+			return false;
+		}
+		if (!isEdgeCloudModelId(primaryModelId)) {
+			toast.error('该模型不在当前正式调度目录中，无法发起协同推理');
+			return false;
+		}
+
 		const backendModelType = resolveBackendModelType(primaryModelId);
+		if (!backendModelType) {
+			toast.error('无法解析所选模型对应的正式调度名称');
+			return false;
+		}
 
 		if (
 			$collabState.enabled &&
-			$collabState.backendStatus !== 'failed' &&
-			(collabPreparedModelId === primaryModelId || $collabState.split?.modelType === backendModelType)
+			$collabState.backendStatus === 'completed' &&
+			$collabState.phase === 'ready' &&
+			(collabPreparedModelId === primaryModelId ||
+				$collabState.split?.modelType?.toLowerCase() === backendModelType.toLowerCase())
 		) {
 			setCollabPreparedModelId(primaryModelId);
 			return true;
 		}
 
 		try {
-			if (!hasStoredCloudToken()) {
-				await initSession();
-			}
-
 			const selectedModel = $models.find((m) => m.id === primaryModelId);
 
 			await startRealCollabPreparation(backendModelType, {
-				edgeModel: 'Qwen-7B',
-				cloudModel: selectedModel?.name ?? selectedModel?.id ?? primaryModelId,
-				edgeDevice: 'Edge-A',
-				cloudDevice: 'Cloud-B',
-				cutLayer: 16,
-				totalLayers: 32,
-				strategy: '待计算'
+				edgeModel: selectedModel?.name ?? selectedModel?.id ?? primaryModelId,
+				cloudModel: selectedModel?.name ?? selectedModel?.id ?? primaryModelId
 			});
 
 			setCollabPreparedModelId(primaryModelId);
-			toast.success('协同任务已提交，正在获取加载进度');
+			toast.success('边云模型已就绪');
 			return true;
 		} catch (err) {
 			const message = err instanceof Error ? err.message : '协同任务启动失败';
 			toast.error(message);
-			resetCollabState();
 			setCollabPreparedModelId('');
 			return false;
 		}
@@ -1611,7 +1633,9 @@
 				info: m.info ? m.info : undefined,
 				timestamp: m.timestamp,
 				...(m.promptCiphertext ? { promptCiphertext: m.promptCiphertext } : {}),
-				...(m.currentPromptCiphertext ? { currentPromptCiphertext: m.currentPromptCiphertext } : {}),
+				...(m.currentPromptCiphertext
+					? { currentPromptCiphertext: m.currentPromptCiphertext }
+					: {}),
 				...(m.ciphertext ? { ciphertext: m.ciphertext } : {}),
 				...(m.usage ? { usage: m.usage } : {}),
 				...(m.sources ? { sources: m.sources } : {})
@@ -1674,7 +1698,9 @@
 				info: m.info ? m.info : undefined,
 				timestamp: m.timestamp,
 				...(m.promptCiphertext ? { promptCiphertext: m.promptCiphertext } : {}),
-				...(m.currentPromptCiphertext ? { currentPromptCiphertext: m.currentPromptCiphertext } : {}),
+				...(m.currentPromptCiphertext
+					? { currentPromptCiphertext: m.currentPromptCiphertext }
+					: {}),
 				...(m.ciphertext ? { ciphertext: m.ciphertext } : {}),
 				...(m.sources ? { sources: m.sources } : {})
 			})),

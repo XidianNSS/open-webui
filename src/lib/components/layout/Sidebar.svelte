@@ -593,6 +593,7 @@
 	const isWindows = /Windows/i.test(navigator.userAgent);
 
 	$: collabRouteActive = $page.url.pathname.startsWith('/collab');
+	$: bertRouteActive = $page.url.pathname.startsWith('/bert');
 	$: collabShortcutTooltip = !$collabState.enabled
 		? '边云协同（选择协同模型后可用）'
 		: collabRouteActive
@@ -622,6 +623,13 @@
 		if ($mobile) {
 			showSidebar.set(false);
 		}
+	};
+
+	const openBertPage = async (event?: Event) => {
+		event?.stopImmediatePropagation();
+		event?.preventDefault();
+		await goto('/bert');
+		if ($mobile) showSidebar.set(false);
 	};
 </script>
 
@@ -807,12 +815,12 @@
 				<div>
 					<Tooltip content={collabShortcutTooltip} placement="right">
 						<button
-								class="cursor-pointer flex rounded-xl transition group relative {$collabState.enabled
-									? collabRouteActive
-										? 'bg-emerald-100/80 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300 shadow-[inset_0_0_0_1px_rgba(16,185,129,0.18)]'
-										: 'hover:bg-gray-100 dark:hover:bg-gray-850 text-gray-700 dark:text-gray-200'
-									: 'text-gray-400 dark:text-gray-600 hover:bg-gray-100/70 dark:hover:bg-gray-850/70'}"
-								on:click={openCollabPage}
+							class="cursor-pointer flex rounded-xl transition group relative {$collabState.enabled
+								? collabRouteActive
+									? 'bg-emerald-100/80 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300 shadow-[inset_0_0_0_1px_rgba(16,185,129,0.18)]'
+									: 'hover:bg-gray-100 dark:hover:bg-gray-850 text-gray-700 dark:text-gray-200'
+								: 'text-gray-400 dark:text-gray-600 hover:bg-gray-100/70 dark:hover:bg-gray-850/70'}"
+							on:click={openCollabPage}
 							draggable="false"
 							aria-label={collabShortcutTooltip}
 						>
@@ -826,6 +834,25 @@
 											: 'bg-sky-400'}"
 									></span>
 								{/if}
+							</div>
+						</button>
+					</Tooltip>
+				</div>
+
+				<div>
+					<Tooltip content="BERT 文本工作台" placement="right">
+						<button
+							class="cursor-pointer flex rounded-xl transition group {bertRouteActive
+								? 'bg-sky-100/80 text-sky-700 dark:bg-sky-400/15 dark:text-sky-300'
+								: 'text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-850'}"
+							on:click={openBertPage}
+							draggable="false"
+							aria-label="BERT 文本工作台"
+						>
+							<div
+								class="flex size-9 items-center justify-center font-mono text-[13px] font-semibold"
+							>
+								B
 							</div>
 						</button>
 					</Tooltip>
@@ -971,7 +998,6 @@
 					on:click={newChatHandler}
 				>
 					<img
-
 						src="{WEBUI_BASE_URL}/static/favicon.png"
 						class="sidebar-new-chat-icon size-6 rounded-full"
 						alt=""
@@ -1068,12 +1094,12 @@
 					<div class="px-[0.4375rem] flex justify-center">
 						<button
 							id="sidebar-collab-button"
-								class="group grow flex items-center space-x-3 rounded-2xl px-2.5 py-2 transition outline-none {$collabState.enabled
-									? collabRouteActive
-										? 'bg-emerald-50 text-emerald-700 shadow-[inset_0_0_0_1px_rgba(16,185,129,0.14)] dark:bg-emerald-400/10 dark:text-emerald-300'
-										: 'text-gray-800 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-900'
-									: 'text-gray-400 dark:text-gray-500 hover:bg-gray-100/70 dark:hover:bg-gray-900/70'}"
-								on:click={openCollabPage}
+							class="group grow flex items-center space-x-3 rounded-2xl px-2.5 py-2 transition outline-none {$collabState.enabled
+								? collabRouteActive
+									? 'bg-emerald-50 text-emerald-700 shadow-[inset_0_0_0_1px_rgba(16,185,129,0.14)] dark:bg-emerald-400/10 dark:text-emerald-300'
+									: 'text-gray-800 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-900'
+								: 'text-gray-400 dark:text-gray-500 hover:bg-gray-100/70 dark:hover:bg-gray-900/70'}"
+							on:click={openCollabPage}
 							draggable="false"
 							aria-label={collabShortcutTooltip}
 						>
@@ -1107,6 +1133,32 @@
 								{:else}
 									可查看
 								{/if}
+							</div>
+						</button>
+					</div>
+
+					<div class="px-[0.4375rem] flex justify-center text-gray-800 dark:text-gray-200">
+						<button
+							id="sidebar-bert-button"
+							class="group grow flex items-center space-x-3 rounded-2xl px-2.5 py-2 transition outline-none {bertRouteActive
+								? 'bg-sky-50 text-sky-700 dark:bg-sky-400/10 dark:text-sky-300'
+								: 'hover:bg-gray-100 dark:hover:bg-gray-900'}"
+							on:click={openBertPage}
+							draggable="false"
+							aria-label="BERT 文本工作台"
+						>
+							<div
+								class="flex size-4.5 items-center justify-center rounded-md border border-current font-mono text-[10px] font-semibold"
+							>
+								B
+							</div>
+							<div class="flex flex-1 self-center translate-y-[0.5px]">
+								<div class="self-center text-sm font-primary">BERT 工作台</div>
+							</div>
+							<div
+								class="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:bg-sky-400/10 dark:text-sky-300"
+							>
+								向量 / 分类
 							</div>
 						</button>
 					</div>

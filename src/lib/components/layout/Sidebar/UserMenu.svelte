@@ -28,6 +28,7 @@
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import { updateUserStatus } from '$lib/apis/users';
 	import { toast } from 'svelte-sonner';
+	import { closeCollabSession } from '$lib/stores/collab';
 
 	const i18n = getContext('i18n');
 
@@ -349,6 +350,7 @@
 				class="flex rounded-xl py-1.5 px-3 w-full hover:bg-gray-50 dark:hover:bg-gray-800 transition cursor-pointer select-none"
 				type="button"
 				on:click={async () => {
+					await closeCollabSession({ suppressErrors: true });
 					const res = await userSignOut();
 					user.set(null);
 					localStorage.removeItem('token');

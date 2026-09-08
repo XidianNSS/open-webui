@@ -35,7 +35,8 @@
 		showControls,
 		showFileNavPath,
 		showFileNavDir,
-		pyodideWorker
+		pyodideWorker,
+		models
 	} from '$lib/stores';
 	import { getFileContentById } from '$lib/apis/files';
 	import { goto } from '$app/navigation';
@@ -71,6 +72,11 @@
 	import { getUserSettings } from '$lib/apis/users';
 	import dayjs from 'dayjs';
 	import { getChannels } from '$lib/apis/channels';
+	import {
+		closeCollabSession,
+		filterRuntimeModelsByCapability,
+		loadScheduleModelCatalog
+	} from '$lib/stores/collab';
 
 	const unregisterServiceWorkers = async () => {
 		if ('serviceWorker' in navigator) {
@@ -690,6 +696,7 @@
 		}
 
 		if (now >= exp - TOKEN_EXPIRY_BUFFER) {
+			await closeCollabSession({ suppressErrors: true });
 			const res = await userSignOut();
 			user.set(null);
 			localStorage.removeItem('token');
@@ -711,14 +718,16 @@
 		if (event.type === 'models:refresh') {
 			const token = localStorage.token;
 			if (token) {
-				models.set(
-					await getModels(
+				const [runtimeModels, catalog] = await Promise.all([
+					getModels(
 						token,
 						$config?.features?.enable_direct_connections
 							? ($settings?.directConnections ?? null)
 							: null
-					)
-				);
+					),
+					loadScheduleModelCatalog({ force: true })
+				]);
+				models.set(filterRuntimeModelsByCapability(runtimeModels, catalog, 'generation'));
 			}
 			return;
 		}
@@ -957,6 +966,7 @@
 						}
 					} else {
 						// Redirect Invalid Session User to /auth Page
+						await closeCollabSession({ suppressErrors: true });
 						localStorage.removeItem('token');
 						await goto(`/auth?redirect=${encodedUrl}`);
 					}

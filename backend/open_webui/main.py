@@ -88,6 +88,7 @@ from open_webui.routers import (
     functions,
     memories,
     models,
+    modelsplit,
     knowledge,
     prompts,
     evaluations,
@@ -1486,6 +1487,7 @@ app.mount('/ws', socket_app)
 
 app.include_router(ollama.router, prefix='/ollama', tags=['ollama'])
 app.include_router(openai.router, prefix='/openai', tags=['openai'])
+app.include_router(modelsplit.router, prefix='/api/modelsplit', tags=['modelsplit'])
 
 
 app.include_router(pipelines.router, prefix='/api/v1/pipelines', tags=['pipelines'])

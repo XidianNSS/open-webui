@@ -51,7 +51,8 @@
 		: 0;
 
 	$: overallProgress = Math.max(
-		$collabState.overallProgress ?? Math.max($collabState.edge.progress, $collabState.cloud.progress),
+		$collabState.overallProgress ??
+			Math.max($collabState.edge.progress, $collabState.cloud.progress),
 		0
 	);
 
@@ -61,8 +62,14 @@
 	$: edgeWidth = hasStrategyPercent ? (edgePercent / totalPercent) * 100 : 0;
 	$: cloudWidth = hasStrategyPercent ? (cloudPercent / totalPercent) * 100 : 0;
 
-	$: edgeDeviceLabel = $collabState.edge.device || $collabState.edge.name || 'Edge-A';
-	$: cloudDeviceLabel = $collabState.cloud.device || $collabState.cloud.name || 'Cloud-B';
+	$: edgeDeviceLabel = $collabState.edge.device || $collabState.edge.name || '边端设备';
+	$: cloudDeviceLabel = $collabState.cloud.device || $collabState.cloud.name || '云端设备';
+	$: queueLabel =
+		$collabState.queueStatus && $collabState.queueStatus !== 'done'
+			? $collabState.queuePosition && $collabState.queuePosition > 0
+				? `调度队列第 ${$collabState.queuePosition} 位`
+				: '正在等待调度资源'
+			: '';
 	$: edgeStrategyLabel = formatStepLabel(
 		$collabState.edge.strategyProgress,
 		'切分策略加载',
@@ -131,13 +138,19 @@
 									class="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-1 text-[12px] font-medium text-emerald-700 dark:bg-emerald-400/10 dark:text-emerald-300"
 								>
 									<span class="mr-1.5 h-1.5 w-1.5 rounded-full bg-current"></span>
-									{overallStatusLabel} {overallProgress}%
+									{overallStatusLabel}
+									{overallProgress}%
 								</div>
 							</div>
 
 							<div class="mt-1 text-[12px] text-[#667085] dark:text-gray-400 md:text-[13px]">
 								{$collabState.message}
 							</div>
+							{#if queueLabel}
+								<div class="mt-1 font-mono text-[10px] text-sky-600 dark:text-sky-300">
+									{queueLabel}
+								</div>
+							{/if}
 						</div>
 					</div>
 
@@ -170,16 +183,19 @@
 									<div
 										class="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl border border-sky-100 bg-sky-50 text-sky-500 dark:border-sky-400/20 dark:bg-sky-400/10 dark:text-sky-300"
 									>
-										<svg viewBox="0 0 24 24" class="h-4.5 w-4.5 fill-none stroke-current stroke-[1.85]">
+										<svg
+											viewBox="0 0 24 24"
+											class="h-4.5 w-4.5 fill-none stroke-current stroke-[1.85]"
+										>
 											<rect x="7.25" y="7.25" width="9.5" height="9.5" rx="2.2" />
-											<path d="M9.5 4.5v2M14.5 4.5v2M9.5 17.5v2M14.5 17.5v2M4.5 9.5h2M4.5 14.5h2M17.5 9.5h2M17.5 14.5h2" />
+											<path
+												d="M9.5 4.5v2M14.5 4.5v2M9.5 17.5v2M14.5 17.5v2M4.5 9.5h2M4.5 14.5h2M17.5 9.5h2M17.5 14.5h2"
+											/>
 										</svg>
 									</div>
 
 									<div class="min-w-0">
-										<div class="text-[15px] font-semibold text-[#18212F] dark:text-white">
-											边端
-										</div>
+										<div class="text-[15px] font-semibold text-[#18212F] dark:text-white">边端</div>
 										<div class="mt-1 text-[12px] text-[#667085] dark:text-gray-400">
 											设备: {edgeDeviceLabel}
 										</div>
@@ -213,7 +229,10 @@
 									<div
 										class="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl border border-amber-100 bg-amber-50 text-amber-500 dark:border-amber-300/20 dark:bg-amber-300/10 dark:text-amber-300"
 									>
-										<svg viewBox="0 0 24 24" class="h-4.5 w-4.5 fill-none stroke-current stroke-[1.85]">
+										<svg
+											viewBox="0 0 24 24"
+											class="h-4.5 w-4.5 fill-none stroke-current stroke-[1.85]"
+										>
 											<path
 												d="M7.25 17.5h8.25a3.75 3.75 0 0 0 .5-7.46 5.2 5.2 0 0 0-9.9-1.3A3.2 3.2 0 0 0 7.25 17.5Z"
 											/>
@@ -222,9 +241,7 @@
 									</div>
 
 									<div class="min-w-0">
-										<div class="text-[15px] font-semibold text-[#18212F] dark:text-white">
-											云端
-										</div>
+										<div class="text-[15px] font-semibold text-[#18212F] dark:text-white">云端</div>
 										<div class="mt-1 text-[12px] text-[#667085] dark:text-gray-400">
 											设备: {cloudDeviceLabel}
 										</div>
@@ -388,13 +405,19 @@
 									class="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-1 text-[12px] font-medium text-emerald-700 dark:bg-emerald-400/10 dark:text-emerald-300"
 								>
 									<span class="mr-1.5 h-1.5 w-1.5 rounded-full bg-current"></span>
-									{overallStatusLabel} {overallProgress}%
+									{overallStatusLabel}
+									{overallProgress}%
 								</div>
 							</div>
 
 							<div class="mt-1 text-[12px] text-[#667085] dark:text-gray-400 md:text-[13px]">
 								{$collabState.message}
 							</div>
+							{#if queueLabel}
+								<div class="mt-1 font-mono text-[10px] text-sky-600 dark:text-sky-300">
+									{queueLabel}
+								</div>
+							{/if}
 						</div>
 					</div>
 
@@ -427,16 +450,19 @@
 									<div
 										class="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl border border-sky-100 bg-sky-50 text-sky-500 dark:border-sky-400/20 dark:bg-sky-400/10 dark:text-sky-300"
 									>
-										<svg viewBox="0 0 24 24" class="h-4.5 w-4.5 fill-none stroke-current stroke-[1.85]">
+										<svg
+											viewBox="0 0 24 24"
+											class="h-4.5 w-4.5 fill-none stroke-current stroke-[1.85]"
+										>
 											<rect x="7.25" y="7.25" width="9.5" height="9.5" rx="2.2" />
-											<path d="M9.5 4.5v2M14.5 4.5v2M9.5 17.5v2M14.5 17.5v2M4.5 9.5h2M4.5 14.5h2M17.5 9.5h2M17.5 14.5h2" />
+											<path
+												d="M9.5 4.5v2M14.5 4.5v2M9.5 17.5v2M14.5 17.5v2M4.5 9.5h2M4.5 14.5h2M17.5 9.5h2M17.5 14.5h2"
+											/>
 										</svg>
 									</div>
 
 									<div class="min-w-0">
-										<div class="text-[15px] font-semibold text-[#18212F] dark:text-white">
-											边端
-										</div>
+										<div class="text-[15px] font-semibold text-[#18212F] dark:text-white">边端</div>
 										<div class="mt-1 text-[12px] text-[#667085] dark:text-gray-400">
 											设备: {edgeDeviceLabel}
 										</div>
@@ -470,7 +496,10 @@
 									<div
 										class="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl border border-amber-100 bg-amber-50 text-amber-500 dark:border-amber-300/20 dark:bg-amber-300/10 dark:text-amber-300"
 									>
-										<svg viewBox="0 0 24 24" class="h-4.5 w-4.5 fill-none stroke-current stroke-[1.85]">
+										<svg
+											viewBox="0 0 24 24"
+											class="h-4.5 w-4.5 fill-none stroke-current stroke-[1.85]"
+										>
 											<path
 												d="M7.25 17.5h8.25a3.75 3.75 0 0 0 .5-7.46 5.2 5.2 0 0 0-9.9-1.3A3.2 3.2 0 0 0 7.25 17.5Z"
 											/>
@@ -479,9 +508,7 @@
 									</div>
 
 									<div class="min-w-0">
-										<div class="text-[15px] font-semibold text-[#18212F] dark:text-white">
-											云端
-										</div>
+										<div class="text-[15px] font-semibold text-[#18212F] dark:text-white">云端</div>
 										<div class="mt-1 text-[12px] text-[#667085] dark:text-gray-400">
 											设备: {cloudDeviceLabel}
 										</div>
@@ -641,7 +668,7 @@
 			box-shadow: 0 14px 30px rgba(37, 99, 235, 0.28);
 		}
 	}
-	
+
 	.collab-detail-button:hover {
 		animation-play-state: paused;
 	}

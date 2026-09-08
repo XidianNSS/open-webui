@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
-	import { onMount, tick, getContext } from 'svelte';
+	import { onMount, onDestroy, tick, getContext } from 'svelte';
 	import { openDB, deleteDB } from 'idb';
 	import fileSaver from 'file-saver';
 	const { saveAs } = fileSaver;
@@ -48,6 +48,11 @@
 	import UpdateInfoToast from '$lib/components/layout/UpdateInfoToast.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import { Shortcut, shortcuts } from '$lib/shortcuts';
+	import {
+		filterRuntimeModelsByCapability,
+		installCollabLifecycle,
+		loadScheduleModelCatalog
+	} from '$lib/stores/collab';
 
 	const i18n = getContext('i18n');
 
@@ -56,6 +61,7 @@
 	let localDBChats = [];
 
 	let version;
+	let disposeCollabLifecycle: () => void = () => {};
 
 	const clearChatInputStorage = () => {
 		const chatInputKeys = Object.keys(localStorage).filter((key) => key.startsWith('chat-input'));
@@ -111,12 +117,14 @@
 	};
 
 	const setModels = async () => {
-		models.set(
-			await getModels(
+		const [runtimeModels, catalog] = await Promise.all([
+			getModels(
 				localStorage.token,
 				$config?.features?.enable_direct_connections ? ($settings?.directConnections ?? null) : null
-			)
-		);
+			),
+			loadScheduleModelCatalog()
+		]);
+		models.set(filterRuntimeModelsByCapability(runtimeModels, catalog, 'generation'));
 	};
 
 	const setToolServers = async () => {
@@ -200,6 +208,7 @@
 		if (!['user', 'admin'].includes($user?.role)) {
 			return;
 		}
+		disposeCollabLifecycle = installCollabLifecycle();
 
 		clearChatInputStorage();
 		await Promise.all([
@@ -364,6 +373,10 @@
 		await tick();
 
 		loaded = true;
+	});
+
+	onDestroy(() => {
+		disposeCollabLifecycle();
 	});
 
 	const checkForVersionUpdates = async () => {
