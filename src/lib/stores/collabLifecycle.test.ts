@@ -67,7 +67,9 @@ beforeEach(async () => {
 	confirmSwitch = vi.fn(() => false);
 	vi.stubGlobal('window', {
 		location: { protocol: 'http:', hostname: '10.144.144.5' },
-		navigator: {},
+		navigator: {
+			locks: { request: async (_: string, _options: unknown, cb: any) => cb({ name: 'test-lock' }) }
+		},
 		localStorage: {
 			getItem: (key: string) => storage.get(key) ?? null,
 			setItem: (key: string, value: string) => storage.set(key, value),

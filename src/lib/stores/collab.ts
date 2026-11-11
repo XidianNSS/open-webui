@@ -1,5 +1,6 @@
 import { get, writable } from 'svelte/store';
 import { findReadyRuntimePair, type RuntimeSlotSnapshot } from './collabRuntime';
+import { withPreparationLock } from './collabPreparationLock';
 
 export type CollabPhase =
 	| 'idle'
@@ -731,6 +732,7 @@ export const loadScheduleModelCatalog = async (
 
 	scheduleCatalogPromise = (async () => {
 		const res = await fetch(`${API_BASE}/schedule/models`, {
+			signal: AbortSignal.timeout(15000),
 			headers: getAuthorizedHeaders()
 		});
 		const data = await parseJsonSafely(res);
@@ -1708,7 +1710,7 @@ export const startRealCollabPreparation = async (
 	activePreparationModelType = modelType;
 	const generation = ++preparationGeneration;
 	let submittedTaskId: string | null = null;
-	const prepare = async () => {
+	const prepare = async (assertLockOwned: () => Promise<void>) => {
 		assertPreparationCurrent(generation);
 		const catalog = await loadScheduleModelCatalog();
 		assertPreparationCurrent(generation);
@@ -1790,6 +1792,8 @@ export const startRealCollabPreparation = async (
 		});
 
 		assertPreparationCurrent(generation);
+		await assertLockOwned();
+		assertPreparationCurrent(generation);
 		const task = await triggerScheduleTask(canonicalModelType, generation);
 		assertPreparationCurrent(generation);
 		if (task.status === 'rejected') throw new CloudApiError(409, task.message || '调度请求被拒绝');
@@ -1870,20 +1874,7 @@ export const startRealCollabPreparation = async (
 		applyTaskToStore(task);
 		return await waitForTaskReady(task.task_id, generation);
 	};
-	// Serialize tabs when supported; never enqueue a delayed surprise model switch.
-	const preparationPromise = (async (): Promise<BackendTask> => {
-		if (isBrowser && window.navigator?.locks) {
-			return await window.navigator.locks.request(
-				'modelsplit-model-preparation',
-				{ ifAvailable: true },
-				async (lock) => {
-					if (!lock) throw new Error('另一页面正在准备模型，请等待完成后重试');
-					return await prepare();
-				}
-			);
-		}
-		return await prepare();
-	})();
+	const preparationPromise = withPreparationLock(prepare);
 	activePreparationPromise = preparationPromise;
 
 	try {

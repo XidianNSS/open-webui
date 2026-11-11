@@ -2023,7 +2023,7 @@
 			? [modelId]
 			: atSelectedModel
 				? [atSelectedModel.id]
-				: selectedModels;
+				: [...selectedModels];
 		if (requestedModels.filter(Boolean).length !== 1) {
 			toast.error('边云协同一次只能运行一个模型，请只保留一个已选模型');
 			return;
@@ -2038,11 +2038,7 @@
 		_history = structuredClone(_history);
 
 		const responseMessageIds: Record<PropertyKey, string> = {};
-		let selectedModelIds = modelId
-			? [modelId]
-			: atSelectedModel !== undefined
-				? [atSelectedModel.id]
-				: selectedModels;
+		const selectedModelIds = [...requestedModels];
 
 		for (const [_modelIdx, modelId] of selectedModelIds.entries()) {
 			const model = $models.filter((m) => m.id === modelId).at(0);
