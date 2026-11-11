@@ -593,7 +593,7 @@
 	$: collabRouteActive = $page.url.pathname.startsWith('/collab');
 	$: bertRouteActive = $page.url.pathname.startsWith('/bert');
 	$: collabShortcutTooltip = !$collabState.enabled
-		? '边云协同（选择协同模型后可用）'
+		? '边云协同（准备模型后可用）'
 		: collabRouteActive
 			? '当前正在查看边云协同详情'
 			: '打开边云协同详情页';
@@ -612,7 +612,7 @@
 		event?.preventDefault();
 
 		if (!$collabState.enabled) {
-			toast.info('请先选择支持边云协同的模型');
+			toast.info('请先点击“准备所选模型”或发送消息');
 			return;
 		}
 

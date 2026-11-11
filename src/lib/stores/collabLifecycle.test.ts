@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { get } from 'svelte/store';
 import { findReadyRuntimePair, type RuntimeSlotSnapshot } from './collabRuntime';
 
@@ -52,8 +52,8 @@ const pair = (changes = {}) => [slot('edge', changes), slot('cloud', changes)];
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 let slots: RuntimeSlotSnapshot[];
 let storage: Map<string, string>;
-let confirmSwitch: ReturnType<typeof vi.fn>;
-let fetchMock: ReturnType<typeof vi.fn>;
+let confirmSwitch: Mock<[], boolean>;
+let fetchMock: Mock<[url: string], Promise<Response>>;
 let module: typeof import('./collab');
 
 beforeEach(async () => {
@@ -95,6 +95,7 @@ beforeEach(async () => {
 });
 afterEach(() => {
 	module?.resetCollabState();
+	vi.useRealTimers();
 	vi.unstubAllGlobals();
 	vi.unstubAllEnvs();
 });
@@ -211,5 +212,75 @@ describe('runtime identity and model lifecycle', () => {
 		};
 		await expect(module.startRealCollabPreparation(model)).rejects.toThrow('另一页面');
 		expect(fetchMock).not.toHaveBeenCalled();
+	});
+	it('invalidates a ready display after the actual allocation was released', async () => {
+		await module.startRealCollabPreparation(model);
+		slots = [];
+		await module.restoreCollabRuntime();
+		expect(get(module.collabState).enabled).toBe(false);
+		expect(triggers()).toHaveLength(0);
+	});
+	it('fails a forbidden strategy immediately without declaring readiness or retrying the task', async () => {
+		slots = [];
+		const original = fetchMock.getMockImplementation()!;
+		fetchMock.mockImplementation(async (url) =>
+			url.endsWith('/strategy') ? json({ detail: 'forbidden' }, 403) : original(url)
+		);
+		await expect(module.startRealCollabPreparation(model)).rejects.toThrow('forbidden');
+		expect(get(module.collabState).phase).toBe('failed');
+		expect(triggers()).toHaveLength(1);
+	});
+	it('bounds repeated strategy failures even when task status keeps succeeding', async () => {
+		vi.useFakeTimers();
+		slots = [];
+		const original = fetchMock.getMockImplementation()!;
+		fetchMock.mockImplementation(async (url) =>
+			url.endsWith('/strategy') ? json({ detail: 'unavailable' }, 503) : original(url)
+		);
+		const result = expect(module.startRealCollabPreparation(model)).rejects.toThrow('连续 12 次');
+		await vi.advanceTimersByTimeAsync(90000);
+		await result;
+		expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/strategy'))).toHaveLength(12);
+		expect(triggers()).toHaveLength(1);
+	});
+	it('does not let an old trigger 401 erase a newly prepared session', async () => {
+		slots = [];
+		let release!: (response: Response) => void;
+		const original = fetchMock.getMockImplementation()!;
+		fetchMock.mockImplementation(async (url) =>
+			url.endsWith('/schedule/trigger')
+				? new Promise<Response>((resolve) => {
+						release = resolve;
+					})
+				: original(url)
+		);
+		const old = module.startRealCollabPreparation(model);
+		await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+		module.resetCollabState();
+		storage.set('edge_session_id', 'new-session');
+		slots = pair({ owner_session_id: 'new-session' });
+		fetchMock.mockImplementation(async (url) =>
+			url.endsWith('/session/init') ? json({ session_id: 'new-session' }) : original(url)
+		);
+		await module.startRealCollabPreparation(model);
+		release(json({ detail: 'old token' }, 401));
+		await expect(old).rejects.toThrow('取代');
+		expect(storage.get('edge_session_id')).toBe('new-session');
+		expect(get(module.collabState).phase).toBe('ready');
+	});
+	it('ignores a heartbeat response belonging to a previous session', async () => {
+		let release!: (response: Response) => void;
+		fetchMock.mockImplementationOnce(
+			() =>
+				new Promise<Response>((resolve) => {
+					release = resolve;
+				})
+		);
+		const heartbeat = module.heartbeatSession();
+		storage.set('edge_session_id', 'new-session');
+		module.resetCollabState();
+		release(json({ detail: 'expired' }, 409));
+		expect(await heartbeat).toBe(false);
+		expect(storage.get('edge_session_id')).toBe('new-session');
 	});
 });

@@ -290,19 +290,21 @@
 
 	let preparingSelectedModel = false;
 	let componentDisposed = false;
+	let conversationIntent = 0;
 
 	// Selecting or browsing a conversation must never change GPU allocations.
 	// Only an explicit prepare action or sending a message enters this path.
-	const ensureCollabReadyForSelectedModel = async () => {
+	const ensureCollabReadyForSelectedModel = async (requestedModelId?: string) => {
 		const selectedRuntimeModels = selectedModels.filter(
 			(modelId) => typeof modelId === 'string' && modelId.length > 0
 		);
-		if (selectedRuntimeModels.length > 1) {
+		if (!requestedModelId && selectedRuntimeModels.length > 1) {
 			toast.error('边云协同一次只能运行一个模型，请只保留一个已选模型');
 			return false;
 		}
 
 		const primaryModelId =
+			requestedModelId ??
 			atSelectedModel?.id ??
 			selectedModels.find((modelId) => typeof modelId === 'string' && modelId.length > 0) ??
 			'';
@@ -331,6 +333,7 @@
 		if (preparingSelectedModel) return false;
 		preparingSelectedModel = true;
 		const preparationChatId = chatIdProp;
+		const preparationIntent = conversationIntent;
 		try {
 			const selectedModel = $models.find((m) => m.id === primaryModelId);
 
@@ -341,8 +344,9 @@
 			const currentModelId = atSelectedModel?.id ?? selectedModels.find((id) => id) ?? '';
 			if (
 				componentDisposed ||
+				conversationIntent !== preparationIntent ||
 				chatIdProp !== preparationChatId ||
-				currentModelId !== primaryModelId
+				(!requestedModelId && currentModelId !== primaryModelId)
 			) {
 				toast.info('模型准备期间对话或模型选择已改变，请重新发送消息');
 				return false;
@@ -358,6 +362,7 @@
 	};
 
 	const navigateHandler = async () => {
+		conversationIntent += 1;
 		loading = true;
 
 		prompt = '';
@@ -448,6 +453,7 @@
 	}
 
 	const onSelectedModelIdsChange = async () => {
+		conversationIntent += 1;
 		oldSelectedModelIds = structuredClone(selectedModelIds);
 		resetInput();
 	};
@@ -1163,6 +1169,7 @@
 	};
 
 	const initNewChat = async () => {
+		conversationIntent += 1;
 		if ($user?.role !== 'admin' && $user?.permissions?.chat?.temporary_enforced) {
 			await temporaryChatEnabled.set(true);
 		}
@@ -2012,6 +2019,17 @@
 			newChat?: boolean;
 		} = {}
 	) => {
+		const requestedModels = modelId
+			? [modelId]
+			: atSelectedModel
+				? [atSelectedModel.id]
+				: selectedModels;
+		if (requestedModels.filter(Boolean).length !== 1) {
+			toast.error('边云协同一次只能运行一个模型，请只保留一个已选模型');
+			return;
+		}
+		if (!(await ensureCollabReadyForSelectedModel(requestedModels[0]))) return;
+
 		if (autoScroll) {
 			scrollToBottom();
 		}
@@ -2504,6 +2522,7 @@
 	};
 
 	const submitMessage = async (parentId, prompt) => {
+		if (!(await ensureCollabReadyForSelectedModel())) return;
 		let userPrompt = prompt;
 		let userMessageId = uuidv4();
 
@@ -2579,14 +2598,15 @@
 
 		if (history.currentId && history.messages[history.currentId].done == true) {
 			const responseMessage = history.messages[history.currentId];
-			responseMessage.done = false;
-			await tick();
 
 			const model = $models
 				.filter((m) => m.id === (responseMessage?.selectedModelId ?? responseMessage.model))
 				.at(0);
 
 			if (model) {
+				if (!(await ensureCollabReadyForSelectedModel(model.id))) return;
+				responseMessage.done = false;
+				await tick();
 				await sendMessageSocket(
 					model,
 					createMessagesList(history, responseMessage.id),

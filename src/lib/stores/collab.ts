@@ -767,7 +767,15 @@ export const restoreCollabRuntime = async () => {
 	const sessionId = getSessionId()!;
 	const slots = await fetchRuntimeSlots();
 	const pair = findReadyRuntimePair(slots, sessionId);
-	if (!pair) return;
+	if (!pair) {
+		if (
+			generation === preparationGeneration &&
+			getSessionId() === sessionId &&
+			get(collabState).phase === 'ready'
+		)
+			resetCollabState();
+		return;
+	}
 	const [task, strategy] = await Promise.all([
 		getTaskStatus(pair.edge.task_id!),
 		getTaskStrategy(pair.edge.task_id!)
@@ -785,6 +793,8 @@ export const restoreCollabRuntime = async () => {
 export const heartbeatSession = async (): Promise<boolean> => {
 	if (!isBrowser) return false;
 	const sessionId = getSessionId();
+	const token = getOpenWebUIToken();
+	const generation = preparationGeneration;
 	if (!sessionId) return false;
 
 	const res = await fetch(`${API_BASE}/session/heartbeat`, {
@@ -796,8 +806,14 @@ export const heartbeatSession = async (): Promise<boolean> => {
 		body: JSON.stringify({ session_id: sessionId })
 	});
 	const data = await parseJsonSafely(res);
+	if (
+		getSessionId() !== sessionId ||
+		getOpenWebUIToken() !== token ||
+		generation !== preparationGeneration
+	)
+		return false;
 
-	if ([401, 403, 404].includes(res.status)) {
+	if ([401, 403, 404, 409].includes(res.status)) {
 		clearSession();
 		throw new Error(extractErrorMessage(data, '协同会话已失效，请重新初始化'));
 	}
@@ -848,15 +864,19 @@ export const closeCollabSession = async (
 	options: { suppressErrors?: boolean } = {}
 ): Promise<void> => {
 	const sessionId = getSessionId();
+	const token = getOpenWebUIToken();
+	// Invalidate pending preparations before awaiting the network close.
+	clearSession();
+	resetCollabState();
 	let closeError: Error | null = null;
 
-	if (isBrowser && sessionId && getOpenWebUIToken()) {
+	if (isBrowser && sessionId && token) {
 		try {
 			const res = await fetch(`${API_BASE}/session/close`, {
 				method: 'POST',
 				headers: {
 					'Content-Type': 'application/json',
-					...getAuthorizedHeaders()
+					Authorization: `Bearer ${token}`
 				},
 				body: JSON.stringify({ session_id: sessionId })
 			});
@@ -869,8 +889,6 @@ export const closeCollabSession = async (
 		}
 	}
 
-	clearSession();
-	resetCollabState();
 	if (closeError && !options.suppressErrors) throw closeError;
 };
 
@@ -1394,7 +1412,10 @@ export const initSession = async (generation?: number): Promise<SessionInitRespo
 	return data as SessionInitResponse;
 };
 
-export const triggerScheduleTask = async (modelType: string): Promise<BackendTask> => {
+export const triggerScheduleTask = async (
+	modelType: string,
+	generation?: number
+): Promise<BackendTask> => {
 	if (USE_MOCK_CLOUD_API) {
 		return mockTriggerScheduleTask(modelType);
 	}
@@ -1412,6 +1433,7 @@ export const triggerScheduleTask = async (modelType: string): Promise<BackendTas
 	});
 
 	const data = await parseJsonSafely(res);
+	if (generation !== undefined) assertPreparationCurrent(generation);
 
 	if (res.status === 401) {
 		clearSession();
@@ -1477,11 +1499,11 @@ export const getTaskStrategy = async (taskId: string): Promise<TaskStrategyRespo
 	const data = await parseJsonSafely(res);
 
 	if (res.status === 401) {
-		throw new Error('OpenWebUI token 无效或已过期，请重新登录 OpenWebUI');
+		throw new CloudApiError(401, 'OpenWebUI token 无效或已过期，请重新登录 OpenWebUI');
 	}
 
 	if (!res.ok) {
-		throw new Error(extractErrorMessage(data, '获取切分策略失败'));
+		throw new CloudApiError(res.status, extractErrorMessage(data, '获取切分策略失败'));
 	}
 
 	return data as TaskStrategyResponse;
@@ -1521,15 +1543,10 @@ const waitForTaskReady = async (taskId: string, generation: number): Promise<Bac
 		try {
 			const task = await getTaskStatus(taskId);
 			assertPreparationCurrent(generation);
-			consecutiveFailures = 0;
-			applyTaskToStore(task);
-
-			if (task.phase === 'loading' || task.phase === 'completed') {
-				ensureTaskStrategyLoaded(task.task_id);
-			}
 			if (task.status === 'completed') {
 				const strategy = await getTaskStrategy(task.task_id);
 				assertPreparationCurrent(generation);
+				applyTaskToStore(task);
 				applyStrategyToStore(strategy);
 				return task;
 			}
@@ -1540,6 +1557,9 @@ const waitForTaskReady = async (taskId: string, generation: number): Promise<Bac
 				);
 			}
 
+			applyTaskToStore(task);
+			if (task.phase === 'loading') ensureTaskStrategyLoaded(task.task_id);
+			consecutiveFailures = 0;
 			await wait(TASK_POLL_INTERVAL_MS);
 		} catch (error) {
 			assertPreparationCurrent(generation);
@@ -1770,7 +1790,7 @@ export const startRealCollabPreparation = async (
 		});
 
 		assertPreparationCurrent(generation);
-		const task = await triggerScheduleTask(canonicalModelType);
+		const task = await triggerScheduleTask(canonicalModelType, generation);
 		assertPreparationCurrent(generation);
 		if (task.status === 'rejected') throw new CloudApiError(409, task.message || '调度请求被拒绝');
 		submittedTaskId = task.task_id;

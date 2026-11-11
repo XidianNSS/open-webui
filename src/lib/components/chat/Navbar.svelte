@@ -53,7 +53,7 @@
 
 	export let chat;
 	export let history;
-	export let selectedModels;
+	export let selectedModels: string[];
 	export let showModelSelector = true;
 	export let preparingSelectedModel = false;
 	export let onPrepareModel: () => Promise<boolean> = async () => false;
