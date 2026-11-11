@@ -151,6 +151,20 @@ async def update_task_config(request: Request, form_data: TaskConfigForm, user=D
 
 @router.post('/title/completions')
 async def generate_title(request: Request, form_data: dict, user=Depends(get_verified_user)):
+    return await _generate_title_completion(request, form_data, user)
+
+
+async def generate_title_and_tags(request: Request, form_data: dict, user):
+    """Generate both metadata fields in one awaited completion, without retries."""
+    if not request.app.state.config.ENABLE_TAGS_GENERATION:
+        return JSONResponse(
+            status_code=status.HTTP_200_OK,
+            content={'detail': 'Tags generation is disabled'},
+        )
+    return await _generate_title_completion(request, form_data, user, include_tags=True)
+
+
+async def _generate_title_completion(request: Request, form_data: dict, user, *, include_tags=False):
     if not request.app.state.config.ENABLE_TITLE_GENERATION:
         return JSONResponse(
             status_code=status.HTTP_200_OK,
@@ -188,6 +202,24 @@ async def generate_title(request: Request, form_data: dict, user=Depends(get_ver
         template = DEFAULT_TITLE_GENERATION_PROMPT_TEMPLATE
 
     content = title_generation_template(template, form_data['messages'], user)
+    if include_tags:
+        tags_template = (
+            request.app.state.config.TAGS_GENERATION_PROMPT_TEMPLATE
+            or DEFAULT_TAGS_GENERATION_PROMPT_TEMPLATE
+        )
+        tags_content = tags_generation_template(tags_template, form_data['messages'], user)
+        # Keep both existing prompts and their message selections intact. Only
+        # combine the calls/output schema; do not truncate or summarize inputs.
+        content = (
+            'Complete both tasks below in one response. Follow each task\'s rules and '
+            'use its own chat history. Replace their individual output formats with '
+            'the combined JSON format specified at the end.\n\n'
+            f'<title_task>\n{content}\n</title_task>\n\n'
+            f'<tags_task>\n{tags_content}\n</tags_task>\n\n'
+            'Return exactly one JSON object: {"title": "your title", "tags": ["tag1", "tag2"]}. '
+            'The title must be a string and tags an array of strings. '
+            'Do not return separate JSON objects, markdown fences, or explanations.'
+        )
 
     max_tokens = models[task_model_id].get('info', {}).get('params', {}).get('max_tokens', 1000)
 

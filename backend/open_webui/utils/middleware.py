@@ -35,6 +35,7 @@ from open_webui.socket.main import (
 from open_webui.routers.tasks import (
     generate_queries,
     generate_title,
+    generate_title_and_tags,
     generate_follow_ups,
     generate_image_prompt,
     generate_chat_tags,
@@ -3055,6 +3056,24 @@ async def background_tasks_handler(ctx):
                         pass
 
             if not metadata.get('chat_id', '').startswith('local:'):  # Only update titles and tags for non-temp chats
+                combined_metadata = (
+                    tasks.get(TASKS.TITLE_GENERATION)
+                    and tasks.get(TASKS.TAGS_GENERATION)
+                    and request.app.state.config.ENABLE_TITLE_GENERATION
+                    and request.app.state.config.ENABLE_TAGS_GENERATION
+                )
+                combined_response = None
+                if combined_metadata:
+                    combined_response = await generate_title_and_tags(
+                        request,
+                        {
+                            'model': message['model'],
+                            'messages': messages,
+                            'chat_id': metadata['chat_id'],
+                        },
+                        user,
+                    )
+
                 if TASKS.TITLE_GENERATION in tasks:
                     user_message = get_last_user_message(messages)
                     if user_message and len(user_message) > 100:
@@ -3062,7 +3081,7 @@ async def background_tasks_handler(ctx):
 
                     title = None
                     if tasks[TASKS.TITLE_GENERATION]:
-                        res = await generate_title(
+                        res = combined_response if combined_metadata else await generate_title(
                             request,
                             {
                                 'model': message['model'],
@@ -3118,7 +3137,7 @@ async def background_tasks_handler(ctx):
                         )
 
                 if TASKS.TAGS_GENERATION in tasks and tasks[TASKS.TAGS_GENERATION]:
-                    res = await generate_chat_tags(
+                    res = combined_response if combined_metadata else await generate_chat_tags(
                         request,
                         {
                             'model': message['model'],
