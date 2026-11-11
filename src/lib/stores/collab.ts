@@ -1533,7 +1533,11 @@ const ensureTaskStrategyLoaded = (taskId: string) => {
 		});
 };
 
-const waitForTaskReady = async (taskId: string, generation: number): Promise<BackendTask> => {
+const waitForTaskReady = async (
+	taskId: string,
+	generation: number,
+	assertLockOwned: () => Promise<void>
+): Promise<BackendTask> => {
 	const deadline = Date.now() + TASK_READY_TIMEOUT_MS;
 	let consecutiveFailures = 0;
 
@@ -1547,6 +1551,7 @@ const waitForTaskReady = async (taskId: string, generation: number): Promise<Bac
 			assertPreparationCurrent(generation);
 			if (task.status === 'completed') {
 				const strategy = await getTaskStrategy(task.task_id);
+				await assertLockOwned();
 				assertPreparationCurrent(generation);
 				applyTaskToStore(task);
 				applyStrategyToStore(strategy);
@@ -1711,6 +1716,16 @@ export const startRealCollabPreparation = async (
 	const generation = ++preparationGeneration;
 	let submittedTaskId: string | null = null;
 	const prepare = async (assertLockOwned: () => Promise<void>) => {
+		const verifyLease = async () => {
+			try {
+				await assertLockOwned();
+			} catch (error) {
+				throw new CloudApiError(
+					409,
+					error instanceof Error ? error.message : '模型准备锁已失效，请重试'
+				);
+			}
+		};
 		assertPreparationCurrent(generation);
 		const catalog = await loadScheduleModelCatalog();
 		assertPreparationCurrent(generation);
@@ -1730,6 +1745,7 @@ export const startRealCollabPreparation = async (
 				getTaskStatus(pair.edge.task_id!),
 				getTaskStrategy(pair.edge.task_id!)
 			]);
+			await verifyLease();
 			assertPreparationCurrent(generation);
 			if (task.status !== 'completed' || !matches(strategy.model_type)) {
 				throw new Error('当前模型任务与资源状态不一致，请稍后重试');
@@ -1763,7 +1779,7 @@ export const startRealCollabPreparation = async (
 					split: { ...state.split, modelType: canonicalModelType }
 				}));
 				applyTaskToStore(previousTask);
-				return await waitForTaskReady(previousTask.task_id, generation);
+				return await waitForTaskReady(previousTask.task_id, generation, verifyLease);
 			}
 		}
 		const currentModel = pair?.edge.model_type ?? owned.find((slot) => slot.model_type)?.model_type;
@@ -1792,7 +1808,7 @@ export const startRealCollabPreparation = async (
 		});
 
 		assertPreparationCurrent(generation);
-		await assertLockOwned();
+		await verifyLease();
 		assertPreparationCurrent(generation);
 		const task = await triggerScheduleTask(canonicalModelType, generation);
 		assertPreparationCurrent(generation);
@@ -1872,7 +1888,7 @@ export const startRealCollabPreparation = async (
 		}));
 
 		applyTaskToStore(task);
-		return await waitForTaskReady(task.task_id, generation);
+		return await waitForTaskReady(task.task_id, generation, verifyLease);
 	};
 	const preparationPromise = withPreparationLock(prepare);
 	activePreparationPromise = preparationPromise;

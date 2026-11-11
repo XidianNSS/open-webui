@@ -58,6 +58,7 @@ let module: typeof import('./collab');
 
 beforeEach(async () => {
 	vi.resetModules();
+	vi.doUnmock('./collabPreparationLock');
 	vi.stubEnv('VITE_USE_MOCK_CLOUD_API', 'false');
 	slots = pair();
 	storage = new Map([
@@ -284,5 +285,21 @@ describe('runtime identity and model lifecycle', () => {
 		release(json({ detail: 'expired' }, 409));
 		expect(await heartbeat).toBe(false);
 		expect(storage.get('edge_session_id')).toBe('new-session');
+	});
+	it('rejects historical task completion after losing the cross-tab preparation lease', async () => {
+		vi.resetModules();
+		let ownershipChecks = 0;
+		vi.doMock('./collabPreparationLock', () => ({
+			withPreparationLock: async (work: (check: () => Promise<void>) => Promise<unknown>) =>
+				work(async () => {
+					if (++ownershipChecks > 1) throw new Error('准备锁已失效');
+				})
+		}));
+		module = await import('./collab');
+		slots = [];
+		await expect(module.startRealCollabPreparation(model)).rejects.toThrow('准备锁已失效');
+		expect(ownershipChecks).toBe(2);
+		expect(get(module.collabState).phase).toBe('failed');
+		expect(triggers()).toHaveLength(1);
 	});
 });

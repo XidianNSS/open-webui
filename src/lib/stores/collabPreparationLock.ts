@@ -22,7 +22,7 @@ export const withPreparationLock = async <T>(
 		request.onblocked = () => reject(new Error('模型切换锁升级被其他页面阻塞，请关闭旧页面后重试'));
 	});
 	const owner = `${Date.now()}-${Math.random()}`;
-	const leaseMs = 20 * 60 * 1000; // Longer than the bounded preparation deadline.
+	const leaseMs = 30 * 1000; // A crashed document must not strand the next tab for minutes.
 	const transact = (action: 'acquire' | 'renew' | 'release') =>
 		new Promise<void>((resolve, reject) => {
 			const transaction = db.transaction('locks', 'readwrite');
@@ -46,10 +46,20 @@ export const withPreparationLock = async <T>(
 			transaction.onerror = transaction.onabort = () =>
 				reject(error ?? new Error('模型切换锁不可用，请稍后重试'));
 		});
+	let renewalTimer: ReturnType<typeof setInterval> | null = null;
+	const releaseOnHide = () => {
+		void transact('release').catch(() => {});
+	};
 	try {
 		await transact('acquire');
+		window.addEventListener('pagehide', releaseOnHide);
+		renewalTimer = setInterval(() => {
+			void transact('renew').catch(() => {});
+		}, 8000);
 		return await work(() => transact('renew'));
 	} finally {
+		if (renewalTimer !== null) clearInterval(renewalTimer);
+		window.removeEventListener('pagehide', releaseOnHide);
 		try {
 			await transact('release');
 		} finally {

@@ -142,6 +142,14 @@
 
 						<div class="flex flex-nowrap items-center shrink-0">
 							<CollabBadge />
+							{#if selectedEntry && $collabState.phase === 'ready' && !selectedModelReady}
+								<span
+									class="ml-2 max-w-52 truncate text-xs text-slate-500"
+									title={$collabState.split.modelType}
+								>
+									已加载：{$collabState.split.modelType}
+								</span>
+							{/if}
 							{#if selectedEntry}
 								<button
 									type="button"
