@@ -42,7 +42,7 @@
 
 	import CollabBadge from '$lib/components/collab/CollabBadge.svelte';
 
-	import { resetCollabState } from '$lib/stores/collab';
+	import { collabState, findScheduleModelEntry, scheduleModelCatalog } from '$lib/stores/collab';
 
 	const i18n = getContext('i18n');
 	const dispatch = createEventDispatcher();
@@ -55,6 +55,14 @@
 	export let history;
 	export let selectedModels;
 	export let showModelSelector = true;
+	export let preparingSelectedModel = false;
+	export let onPrepareModel: () => Promise<boolean> = async () => false;
+	$: selectedEntry = findScheduleModelEntry($scheduleModelCatalog, selectedModels?.[0] ?? '');
+	$: selectedModelReady = Boolean(
+		selectedEntry &&
+		$collabState.phase === 'ready' &&
+		$collabState.split?.modelType?.toLowerCase() === selectedEntry.model_type.toLowerCase()
+	);
 
 	export let onSaveTempChat: () => {};
 	export let archiveChatHandler: (id: string) => void;
@@ -134,6 +142,21 @@
 
 						<div class="flex flex-nowrap items-center shrink-0">
 							<CollabBadge />
+							{#if selectedEntry}
+								<button
+									type="button"
+									class="ml-2 rounded-lg px-2 py-1 text-xs text-sky-700 hover:bg-sky-50 disabled:opacity-50 dark:text-sky-300"
+									disabled={preparingSelectedModel}
+									on:click={() => onPrepareModel()}
+									title="选择模型不会自动加载；同模型复用，切换模型前需确认"
+								>
+									{preparingSelectedModel
+										? '正在准备模型…'
+										: selectedModelReady
+											? '检查模型状态'
+											: '准备所选模型'}
+								</button>
+							{/if}
 						</div>
 					{/if}
 				</div>

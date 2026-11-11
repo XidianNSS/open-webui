@@ -1,4 +1,5 @@
 import { get, writable } from 'svelte/store';
+import { findReadyRuntimePair, type RuntimeSlotSnapshot } from './collabRuntime';
 
 export type CollabPhase =
 	| 'idle'
@@ -506,6 +507,41 @@ let preparationGeneration = 0;
 const SESSION_HEARTBEAT_INTERVAL_MS = 30 * 60 * 1000;
 const TASK_READY_TIMEOUT_MS = 15 * 60 * 1000;
 const MAX_CONSECUTIVE_STATUS_FAILURES = 12;
+const SESSION_TASK_KEY = 'edge_collab_task';
+
+const rememberTask = (sessionId: string, taskId: string, modelType: string) => {
+	if (isBrowser)
+		window.localStorage.setItem(SESSION_TASK_KEY, JSON.stringify({ sessionId, taskId, modelType }));
+};
+const rememberedTask = (sessionId: string): { taskId: string; modelType: string } | null => {
+	if (!isBrowser) return null;
+	try {
+		const cached = JSON.parse(window.localStorage.getItem(SESSION_TASK_KEY) ?? 'null');
+		return cached?.sessionId === sessionId &&
+			typeof cached.taskId === 'string' &&
+			typeof cached.modelType === 'string'
+			? cached
+			: null;
+	} catch {
+		return null;
+	}
+};
+const assertPreparationCurrent = (generation: number) => {
+	if (generation !== preparationGeneration) throw new Error('协同准备已被新的模型任务取代');
+};
+const fetchRuntimeSlots = async (): Promise<RuntimeSlotSnapshot[]> => {
+	const res = await fetch(`${API_BASE}/schedule/runtime/slots`, {
+		headers: getAuthorizedHeaders(),
+		signal: AbortSignal.timeout(15000)
+	});
+	const data = await parseJsonSafely(res);
+	if (!res.ok || !Array.isArray(data))
+		throw new CloudApiError(
+			res.status,
+			extractErrorMessage(data, '无法确认当前模型资源状态，请检查网络后重试')
+		);
+	return data;
+};
 
 const clearProgressAnimation = () => {
 	if (!isBrowser || progressAnimationTimer === null) return;
@@ -725,6 +761,27 @@ export const loadScheduleModelCatalog = async (
 	}
 };
 
+export const restoreCollabRuntime = async () => {
+	if (!isBrowser || activePreparationPromise || !getSessionId()) return;
+	const generation = preparationGeneration;
+	const sessionId = getSessionId()!;
+	const slots = await fetchRuntimeSlots();
+	const pair = findReadyRuntimePair(slots, sessionId);
+	if (!pair) return;
+	const [task, strategy] = await Promise.all([
+		getTaskStatus(pair.edge.task_id!),
+		getTaskStrategy(pair.edge.task_id!)
+	]);
+	if (
+		generation !== preparationGeneration ||
+		getSessionId() !== sessionId ||
+		task.status !== 'completed'
+	)
+		return;
+	applyTaskToStore(task);
+	applyStrategyToStore(strategy);
+};
+
 export const heartbeatSession = async (): Promise<boolean> => {
 	if (!isBrowser) return false;
 	const sessionId = getSessionId();
@@ -763,12 +820,18 @@ export const installCollabLifecycle = () => {
 	if (!isBrowser || lifecycleInstalled) return () => undefined;
 	lifecycleInstalled = true;
 
-	const onVisibilityChange = () => heartbeatWhenActive();
-	const onOnline = () => heartbeatWhenActive();
+	const refresh = () => {
+		heartbeatWhenActive();
+		void restoreCollabRuntime().catch(console.warn);
+	};
+	const onVisibilityChange = () => {
+		if (document.visibilityState !== 'hidden') refresh();
+	};
+	const onOnline = () => refresh();
 	document.addEventListener('visibilitychange', onVisibilityChange);
 	window.addEventListener('online', onOnline);
 	heartbeatTimer = window.setInterval(heartbeatWhenActive, SESSION_HEARTBEAT_INTERVAL_MS);
-	heartbeatWhenActive();
+	refresh();
 
 	return () => {
 		document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -1288,7 +1351,7 @@ const mockGetTaskStrategy = async (taskId: string): Promise<TaskStrategyResponse
 	};
 };
 
-export const initSession = async (): Promise<SessionInitResponse> => {
+export const initSession = async (generation?: number): Promise<SessionInitResponse> => {
 	if (USE_MOCK_CLOUD_API) {
 		return mockInitSession();
 	}
@@ -1302,6 +1365,7 @@ export const initSession = async (): Promise<SessionInitResponse> => {
 	const edgeDeviceIp = resolveEdgeDeviceIp();
 
 	const res = await fetch(`${API_BASE}/session/init`, {
+		signal: AbortSignal.timeout(15000),
 		method: 'POST',
 		headers: {
 			'Content-Type': 'application/json',
@@ -1323,6 +1387,7 @@ export const initSession = async (): Promise<SessionInitResponse> => {
 		throw new Error('session 初始化成功，但返回中没有 session_id');
 	}
 
+	if (generation !== undefined) assertPreparationCurrent(generation);
 	setRuntimeToken(openwebuiToken);
 	setSessionId(sessionId);
 
@@ -1335,6 +1400,7 @@ export const triggerScheduleTask = async (modelType: string): Promise<BackendTas
 	}
 
 	const res = await fetch(`${API_BASE}/schedule/trigger`, {
+		signal: AbortSignal.timeout(15000),
 		method: 'POST',
 		headers: {
 			'Content-Type': 'application/json',
@@ -1365,6 +1431,7 @@ export const getTaskStatus = async (taskId: string) => {
 	}
 
 	const res = await fetch(`${API_BASE}/schedule/tasks/${taskId}`, {
+		signal: AbortSignal.timeout(15000),
 		headers: {
 			...getAuthorizedHeaders()
 		}
@@ -1401,6 +1468,7 @@ export const getTaskStrategy = async (taskId: string): Promise<TaskStrategyRespo
 	}
 
 	const res = await fetch(`${API_BASE}/schedule/tasks/${taskId}/strategy`, {
+		signal: AbortSignal.timeout(15000),
 		headers: {
 			...getAuthorizedHeaders()
 		}
@@ -1420,6 +1488,7 @@ export const getTaskStrategy = async (taskId: string): Promise<TaskStrategyRespo
 };
 
 const ensureTaskStrategyLoaded = (taskId: string) => {
+	const generation = preparationGeneration;
 	if (strategyLoadedTaskIds.has(taskId) || strategyLoadingTaskIds.has(taskId)) {
 		return;
 	}
@@ -1428,6 +1497,7 @@ const ensureTaskStrategyLoaded = (taskId: string) => {
 
 	void getTaskStrategy(taskId)
 		.then((strategy) => {
+			if (generation !== preparationGeneration || get(collabState).taskId !== taskId) return;
 			applyStrategyToStore(strategy);
 			strategyLoadedTaskIds.add(taskId);
 		})
@@ -1450,19 +1520,29 @@ const waitForTaskReady = async (taskId: string, generation: number): Promise<Bac
 
 		try {
 			const task = await getTaskStatus(taskId);
+			assertPreparationCurrent(generation);
 			consecutiveFailures = 0;
 			applyTaskToStore(task);
 
 			if (task.phase === 'loading' || task.phase === 'completed') {
 				ensureTaskStrategyLoaded(task.task_id);
 			}
-			if (task.status === 'completed') return task;
+			if (task.status === 'completed') {
+				const strategy = await getTaskStrategy(task.task_id);
+				assertPreparationCurrent(generation);
+				applyStrategyToStore(strategy);
+				return task;
+			}
 			if (task.status === 'failed') {
-				throw new CloudApiError(409, task.error_detail || task.message || '协同任务失败');
+				throw new CloudApiError(
+					409,
+					`${task.error_detail || task.message || '协同任务失败'}（任务 ${task.task_id.slice(0, 8)}）`
+				);
 			}
 
 			await wait(TASK_POLL_INTERVAL_MS);
 		} catch (error) {
+			assertPreparationCurrent(generation);
 			if (error instanceof CloudApiError && [401, 403, 404, 409].includes(error.status)) {
 				throw error;
 			}
@@ -1581,37 +1661,6 @@ const startTaskStatusUpdates = (taskId: string) => {
 	}
 };
 
-const createTaskFromState = (state: CollabState): BackendTask | null => {
-	if (!state.taskId || state.backendStatus === 'idle' || state.backendPhase === 'idle') {
-		return null;
-	}
-
-	return {
-		task_id: state.taskId,
-		status: state.backendStatus,
-		phase: state.backendPhase,
-		phase_progress: state.overallProgress,
-		overall_progress: state.overallProgress,
-		message: state.message,
-		edge_progress: state.edge.progress,
-		cloud_progress: state.cloud.progress,
-		edge_strategy_progress: state.edge.strategyProgress,
-		edge_integrity_progress: state.edge.integrityProgress,
-		edge_runtime_load_progress: state.edge.runtimeLoadProgress,
-		cloud_strategy_progress: state.cloud.strategyProgress,
-		cloud_integrity_progress: state.cloud.integrityProgress,
-		cloud_runtime_load_progress: state.cloud.runtimeLoadProgress,
-		edge_status: state.edge.status,
-		cloud_status: state.cloud.status,
-		queue_status: state.queueStatus ?? undefined,
-		queue_position: state.queuePosition,
-		runtime_binding_id: state.runtimeBindingId,
-		edge_slot_id: state.edgeSlotId,
-		cloud_slot_id: state.cloudSlotId,
-		error_detail: state.error
-	};
-};
-
 export const startRealCollabPreparation = async (
 	modelType: string,
 	payload?: {
@@ -1630,51 +1679,84 @@ export const startRealCollabPreparation = async (
 	const requestedModelKey = normalizeModelKey(modelType);
 	if (!requestedModelKey) throw new Error('未指定需要调度的模型');
 
-	if (
-		activePreparationModelType &&
-		normalizeModelKey(activePreparationModelType) === requestedModelKey &&
-		activePreparationPromise
-	) {
-		return activePreparationPromise;
+	if (activePreparationPromise) {
+		if (normalizeModelKey(activePreparationModelType) === requestedModelKey)
+			return activePreparationPromise;
+		throw new Error('另一个模型正在准备，请等待完成后再切换');
 	}
 
 	activePreparationModelType = modelType;
-	const preparationPromise = (async () => {
+	const generation = ++preparationGeneration;
+	let submittedTaskId: string | null = null;
+	const prepare = async () => {
+		assertPreparationCurrent(generation);
 		const catalog = await loadScheduleModelCatalog();
+		assertPreparationCurrent(generation);
 		const catalogEntry = findScheduleModelEntry(catalog, modelType);
-		if (!catalogEntry) {
-			throw new Error(`模型 ${modelType} 不在当前正式调度目录中`);
-		}
+		if (!catalogEntry) throw new Error(`模型 ${modelType} 不在当前正式调度目录中`);
 		const canonicalModelType = catalogEntry.model_type;
-		const currentState = get(collabState);
-		const existingTask = createTaskFromState(currentState);
-		const existingModelMatches =
-			normalizeModelKey(currentState.split?.modelType) === normalizeModelKey(canonicalModelType) ||
-			normalizeModelKey(currentState.split?.modelType) ===
-				normalizeModelKey(catalogEntry.runtime_model_type);
+		const session = await initSession(generation);
+		assertPreparationCurrent(generation);
+		const slots = await fetchRuntimeSlots();
+		assertPreparationCurrent(generation);
+		const pair = findReadyRuntimePair(slots, session.session_id);
+		const matches = (name: string | null) =>
+			Boolean(name && findScheduleModelEntry(catalog, name)?.model_type === canonicalModelType);
 
-		if (
-			existingTask &&
-			currentState.enabled &&
-			existingModelMatches &&
-			currentState.backendStatus === 'completed'
-		) {
-			return existingTask;
+		if (pair && matches(pair.edge.model_type)) {
+			const [task, strategy] = await Promise.all([
+				getTaskStatus(pair.edge.task_id!),
+				getTaskStrategy(pair.edge.task_id!)
+			]);
+			assertPreparationCurrent(generation);
+			if (task.status !== 'completed' || !matches(strategy.model_type)) {
+				throw new Error('当前模型任务与资源状态不一致，请稍后重试');
+			}
+			stopTaskStatusUpdates();
+			applyTaskToStore(task);
+			applyStrategyToStore(strategy);
+			rememberTask(session.session_id, task.task_id, canonicalModelType);
+			return task;
 		}
 
+		const owned = slots.filter((slot) => slot.owner_session_id === session.session_id);
+		if (owned.some((slot) => slot.active_request_count > 0 || slot.model_state === 'draining')) {
+			throw new Error('当前模型仍有推理请求或正在卸载，请停止生成并等待结束后再切换');
+		}
+		const previous = rememberedTask(session.session_id);
+		if (previous) {
+			let previousTask: BackendTask | null = null;
+			try {
+				previousTask = await getTaskStatus(previous.taskId);
+			} catch (error) {
+				if (!(error instanceof CloudApiError && error.status === 404)) throw error;
+			}
+			assertPreparationCurrent(generation);
+			if (previousTask && !['completed', 'failed', 'rejected'].includes(previousTask.status)) {
+				const strategyModel = previous.modelType;
+				// Do not replace an in-flight task with a second model request.
+				if (!matches(strategyModel)) throw new Error('已有模型准备任务进行中，请等待完成后再操作');
+				collabState.update((state) => ({
+					...state,
+					split: { ...state.split, modelType: canonicalModelType }
+				}));
+				applyTaskToStore(previousTask);
+				return await waitForTaskReady(previousTask.task_id, generation);
+			}
+		}
+		const currentModel = pair?.edge.model_type ?? owned.find((slot) => slot.model_type)?.model_type;
+		if (
+			currentModel &&
+			!matches(currentModel) &&
+			!window.confirm(
+				`当前加载的是 ${currentModel}。是否切换为 ${canonicalModelType}？切换会重新加载边云模型。`
+			)
+		)
+			throw new Error('已取消模型切换，原模型保持不变');
+		assertPreparationCurrent(generation);
 		stopTaskStatusUpdates();
 		strategyLoadedTaskIds.clear();
 		strategyLoadingTaskIds.clear();
-		const generation = ++preparationGeneration;
-
-		if (
-			existingTask &&
-			currentState.enabled &&
-			existingModelMatches &&
-			!['failed', 'completed'].includes(currentState.backendStatus)
-		) {
-			return await waitForTaskReady(existingTask.task_id, generation);
-		}
 
 		const defaultTotalLayers = catalogEntry.architecture === 'bert' ? 12 : 28;
 		const totalLayers = Math.max(payload?.totalLayers ?? defaultTotalLayers, 1);
@@ -1687,8 +1769,12 @@ export const startRealCollabPreparation = async (
 			totalLayers
 		});
 
-		const session = await initSession();
+		assertPreparationCurrent(generation);
 		const task = await triggerScheduleTask(canonicalModelType);
+		assertPreparationCurrent(generation);
+		if (task.status === 'rejected') throw new CloudApiError(409, task.message || '调度请求被拒绝');
+		submittedTaskId = task.task_id;
+		rememberTask(session.session_id, task.task_id, canonicalModelType);
 
 		collabState.update((s) => ({
 			...s,
@@ -1763,6 +1849,20 @@ export const startRealCollabPreparation = async (
 
 		applyTaskToStore(task);
 		return await waitForTaskReady(task.task_id, generation);
+	};
+	// Serialize tabs when supported; never enqueue a delayed surprise model switch.
+	const preparationPromise = (async (): Promise<BackendTask> => {
+		if (isBrowser && window.navigator?.locks) {
+			return await window.navigator.locks.request(
+				'modelsplit-model-preparation',
+				{ ifAvailable: true },
+				async (lock) => {
+					if (!lock) throw new Error('另一页面正在准备模型，请等待完成后重试');
+					return await prepare();
+				}
+			);
+		}
+		return await prepare();
 	})();
 	activePreparationPromise = preparationPromise;
 
@@ -1770,7 +1870,11 @@ export const startRealCollabPreparation = async (
 		return await preparationPromise;
 	} catch (error) {
 		const message = error instanceof Error ? error.message : '协同任务准备失败';
-		if (!message.includes('已被新的模型任务取代')) {
+		if (
+			generation === preparationGeneration &&
+			submittedTaskId &&
+			get(collabState).taskId === submittedTaskId
+		) {
 			collabState.update((state) => ({
 				...state,
 				enabled: true,

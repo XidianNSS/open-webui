@@ -69,7 +69,7 @@
 	import { slide } from 'svelte/transition';
 	import HotkeyHint from '../common/HotkeyHint.svelte';
 
-	import { collabState, resetCollabState } from '$lib/stores/collab';
+	import { collabState } from '$lib/stores/collab';
 
 	const BREAKPOINT = 768;
 
@@ -563,8 +563,6 @@
 	const newChatHandler = async () => {
 		selectedChatId = null;
 		selectedFolder.set(null);
-		sessionStorage.setItem('forceCollabReloadOnNewChat', '1');
-		resetCollabState();
 
 		if ($user?.role !== 'admin' && $user?.permissions?.chat?.temporary_enforced) {
 			await temporaryChatEnabled.set(true);

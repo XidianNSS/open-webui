@@ -122,8 +122,7 @@
 		findScheduleModelEntry,
 		modelSupportsCapability,
 		scheduleModelCatalog,
-		startRealCollabPreparation,
-		resetCollabState
+		startRealCollabPreparation
 	} from '$lib/stores/collab';
 
 	export let chatIdProp = '';
@@ -289,90 +288,11 @@
 		return findScheduleModelEntry($scheduleModelCatalog, modelId)?.model_type ?? null;
 	};
 
-	const COLLAB_PREPARED_MODEL_ID_KEY = 'collabPreparedModelId';
+	let preparingSelectedModel = false;
+	let componentDisposed = false;
 
-	const readCollabPreparedModelId = () => {
-		if (typeof window === 'undefined') {
-			return '';
-		}
-
-		return sessionStorage.getItem(COLLAB_PREPARED_MODEL_ID_KEY) ?? '';
-	};
-
-	const setCollabPreparedModelId = (modelId: string) => {
-		collabPreparedModelId = modelId;
-
-		if (typeof window === 'undefined') {
-			return;
-		}
-
-		if (modelId) {
-			sessionStorage.setItem(COLLAB_PREPARED_MODEL_ID_KEY, modelId);
-		} else {
-			sessionStorage.removeItem(COLLAB_PREPARED_MODEL_ID_KEY);
-		}
-	};
-
-	let collabPreparedModelId = readCollabPreparedModelId();
-
-	let collabSelectionTriggering = false;
-	let suppressNextCollabAutoTrigger = false;
-
-	$: {
-		const primaryModelId =
-			atSelectedModel?.id ??
-			selectedModels.find((modelId) => typeof modelId === 'string' && modelId.length > 0) ??
-			'';
-
-		if (!primaryModelId) {
-		} else if (!isEdgeCloudModelId(primaryModelId) && $collabState.enabled) {
-			resetCollabState();
-			setCollabPreparedModelId('');
-		} else if (
-			collabPreparedModelId &&
-			primaryModelId !== collabPreparedModelId &&
-			$collabState.enabled
-		) {
-			resetCollabState();
-			setCollabPreparedModelId('');
-		}
-	}
-
-	const triggerCollabOnModelSelect = async () => {
-		if (suppressNextCollabAutoTrigger) {
-			return;
-		}
-
-		const primaryModelId =
-			atSelectedModel?.id ??
-			selectedModels.find((modelId) => typeof modelId === 'string' && modelId.length > 0) ??
-			'';
-
-		if (!primaryModelId || !isEdgeCloudModelId(primaryModelId)) {
-			return;
-		}
-
-		if (collabSelectionTriggering) {
-			return;
-		}
-
-		if (
-			$collabState.enabled &&
-			$collabState.backendStatus === 'completed' &&
-			$collabState.phase === 'ready' &&
-			collabPreparedModelId === primaryModelId
-		) {
-			return;
-		}
-
-		try {
-			collabSelectionTriggering = true;
-			await ensureCollabReadyForSelectedModel();
-		} finally {
-			collabSelectionTriggering = false;
-		}
-	};
-
+	// Selecting or browsing a conversation must never change GPU allocations.
+	// Only an explicit prepare action or sending a message enters this path.
 	const ensureCollabReadyForSelectedModel = async () => {
 		const selectedRuntimeModels = selectedModels.filter(
 			(modelId) => typeof modelId === 'string' && modelId.length > 0
@@ -408,17 +328,9 @@
 			return false;
 		}
 
-		if (
-			$collabState.enabled &&
-			$collabState.backendStatus === 'completed' &&
-			$collabState.phase === 'ready' &&
-			(collabPreparedModelId === primaryModelId ||
-				$collabState.split?.modelType?.toLowerCase() === backendModelType.toLowerCase())
-		) {
-			setCollabPreparedModelId(primaryModelId);
-			return true;
-		}
-
+		if (preparingSelectedModel) return false;
+		preparingSelectedModel = true;
+		const preparationChatId = chatIdProp;
 		try {
 			const selectedModel = $models.find((m) => m.id === primaryModelId);
 
@@ -426,15 +338,22 @@
 				edgeModel: selectedModel?.name ?? selectedModel?.id ?? primaryModelId,
 				cloudModel: selectedModel?.name ?? selectedModel?.id ?? primaryModelId
 			});
-
-			setCollabPreparedModelId(primaryModelId);
-			toast.success('边云模型已就绪');
+			const currentModelId = atSelectedModel?.id ?? selectedModels.find((id) => id) ?? '';
+			if (
+				componentDisposed ||
+				chatIdProp !== preparationChatId ||
+				currentModelId !== primaryModelId
+			) {
+				toast.info('模型准备期间对话或模型选择已改变，请重新发送消息');
+				return false;
+			}
 			return true;
 		} catch (err) {
 			const message = err instanceof Error ? err.message : '协同任务启动失败';
 			toast.error(message);
-			setCollabPreparedModelId('');
 			return false;
+		} finally {
+			preparingSelectedModel = false;
 		}
 	};
 
@@ -529,33 +448,8 @@
 	}
 
 	const onSelectedModelIdsChange = async () => {
-		const previousModelId =
-			oldSelectedModelIds.find((modelId) => typeof modelId === 'string' && modelId.length > 0) ??
-			'';
-		const nextModelId =
-			selectedModelIds.find((modelId) => typeof modelId === 'string' && modelId.length > 0) ?? '';
-
-		resetInput();
 		oldSelectedModelIds = structuredClone(selectedModelIds);
-
-		if (!nextModelId) {
-			return;
-		}
-
-		if (suppressNextCollabAutoTrigger) {
-			return;
-		}
-
-		if (
-			nextModelId === previousModelId &&
-			nextModelId === collabPreparedModelId &&
-			$collabState.enabled
-		) {
-			return;
-		}
-
-		await tick();
-		await triggerCollabOnModelSelect();
+		resetInput();
 	};
 
 	const resetInput = () => {
@@ -942,16 +836,7 @@
 		const pageSubscribe = page.subscribe(async (p) => {
 			if (p.url.pathname === '/') {
 				await tick();
-				const forceCollabReloadOnNewChat =
-					sessionStorage.getItem('forceCollabReloadOnNewChat') === '1';
-				if (forceCollabReloadOnNewChat) {
-					sessionStorage.removeItem('forceCollabReloadOnNewChat');
-				}
-
-				initNewChat({
-					preserveCollab: !forceCollabReloadOnNewChat,
-					triggerCollab: forceCollabReloadOnNewChat
-				});
+				void initNewChat();
 
 				try {
 					banners.set(await getBanners(localStorage.token).catch(() => []));
@@ -1035,6 +920,7 @@
 		init();
 
 		return () => {
+			componentDisposed = true;
 			try {
 				pageSubscribe();
 				showControlsSubscribe();
@@ -1276,15 +1162,7 @@
 		artifactContents.set(contents);
 	};
 
-	const initNewChat = async ({ preserveCollab = false, triggerCollab = true } = {}) => {
-		console.log('initNewChat');
-		const skipCollabReload = sessionStorage.getItem('skipCollabReload') === '1';
-		if (skipCollabReload) {
-			sessionStorage.removeItem('skipCollabReload');
-			suppressNextCollabAutoTrigger = true;
-			triggerCollab = false;
-		}
-
+	const initNewChat = async () => {
 		if ($user?.role !== 'admin' && $user?.permissions?.chat?.temporary_enforced) {
 			await temporaryChatEnabled.set(true);
 		}
@@ -1387,10 +1265,6 @@
 		autoScroll = true;
 
 		resetInput();
-		if (!preserveCollab) {
-			resetCollabState();
-			setCollabPreparedModelId('');
-		}
 
 		await chatId.set('');
 		await chatTitle.set('');
@@ -1470,15 +1344,6 @@
 		const chatInput = document.getElementById('chat-input');
 		setTimeout(() => chatInput?.focus(), 0);
 		await tick();
-
-		if (triggerCollab) {
-			void triggerCollabOnModelSelect();
-		}
-
-		if (skipCollabReload) {
-			await tick();
-			suppressNextCollabAutoTrigger = false;
-		}
 	};
 
 	const loadChat = async () => {
@@ -1486,12 +1351,6 @@
 
 		if ($temporaryChatEnabled) {
 			temporaryChatEnabled.set(false);
-		}
-
-		const skipCollabReload = sessionStorage.getItem('skipCollabReload') === '1';
-		if (skipCollabReload) {
-			sessionStorage.removeItem('skipCollabReload');
-			suppressNextCollabAutoTrigger = true;
 		}
 
 		chat = await getChatById(localStorage.token, $chatId).catch(async (error) => {
@@ -1529,23 +1388,6 @@
 
 				autoScroll = true;
 
-				const primaryModelId =
-					atSelectedModel?.id ??
-					selectedModels.find((modelId) => typeof modelId === 'string' && modelId.length > 0) ??
-					'';
-
-				// 关键修复：
-				// 如果这次是从“逐层分块页 -> 返回对话”回来，
-				// 不仅要跳过自动触发，还要把本地 preparedModelId 恢复出来，
-				// 否则组件重建后它会变成 ''，后续又会被当成未准备状态。
-				if (skipCollabReload) {
-					if (primaryModelId && $collabState.enabled) {
-						setCollabPreparedModelId(primaryModelId);
-					}
-				} else {
-					void triggerCollabOnModelSelect();
-				}
-
 				await tick();
 
 				if (history.currentId) {
@@ -1566,23 +1408,10 @@
 
 				await tick();
 
-				if (skipCollabReload) {
-					// 等本次页面恢复流程完全走完，再把自动抑制解除
-					await tick();
-					suppressNextCollabAutoTrigger = false;
-				}
-
 				return true;
 			} else {
-				if (skipCollabReload) {
-					suppressNextCollabAutoTrigger = false;
-				}
 				return null;
 			}
-		}
-
-		if (skipCollabReload) {
-			suppressNextCollabAutoTrigger = false;
 		}
 	};
 	const scrollToBottom = async (behavior = 'auto') => {
@@ -3019,6 +2848,8 @@
 						{history}
 						title={$chatTitle}
 						bind:selectedModels
+						{preparingSelectedModel}
+						onPrepareModel={ensureCollabReadyForSelectedModel}
 						shareEnabled={!!history.currentId}
 						{initNewChat}
 						{archiveChatHandler}

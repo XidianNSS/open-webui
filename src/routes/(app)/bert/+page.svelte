@@ -28,6 +28,9 @@
 	let embeddingResponse: BertEmbeddingResponse | null = null;
 	let activeController: AbortController | null = null;
 
+	$: bertReady =
+		$collabState.phase === 'ready' &&
+		$collabState.split?.modelType?.toLowerCase() === 'bert-base-uncased';
 	$: bertEntry = findScheduleModelEntry($scheduleModelCatalog, 'BERT-Base-Uncased');
 	$: embedding = embeddingResponse?.data?.[0]?.embedding ?? [];
 	$: vectorMaximum = Math.max(...embedding.map((value) => Math.abs(value)), 0.000001);
@@ -98,6 +101,7 @@
 
 		try {
 			await prepareBert();
+			if (activeController?.signal.aborted) return;
 			const token = localStorage.token;
 			if (!token) throw new Error('OpenWebUI 登录状态已失效，请重新登录');
 
@@ -164,17 +168,13 @@
 				>
 					<div class="flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200">
 						<span
-							class="h-2 w-2 rounded-full {$collabState.phase === 'ready'
+							class="h-2 w-2 rounded-full {bertReady
 								? 'bg-emerald-500'
 								: busy
 									? 'animate-pulse bg-sky-500'
 									: 'bg-slate-400'}"
 						></span>
-						{$collabState.phase === 'ready'
-							? '边云运行时已就绪'
-							: busy
-								? '正在准备边云运行时'
-								: '将在请求时准备模型'}
+						{bertReady ? '边云运行时已就绪' : busy ? '正在准备边云运行时' : '将在请求时准备模型'}
 					</div>
 					{#if $collabState.taskId}
 						<div class="mt-1 font-mono text-[10px] text-slate-500 dark:text-slate-400">
@@ -200,6 +200,7 @@
 						class="rounded-xl px-3 py-2.5 text-sm font-medium transition {mode === 'classification'
 							? 'bg-white text-slate-950 shadow-sm dark:bg-slate-700 dark:text-white'
 							: 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white'}"
+						disabled={busy}
 						on:click={() => (mode = 'classification')}
 						aria-selected={mode === 'classification'}
 					>
@@ -211,6 +212,7 @@
 						class="rounded-xl px-3 py-2.5 text-sm font-medium transition {mode === 'embeddings'
 							? 'bg-white text-slate-950 shadow-sm dark:bg-slate-700 dark:text-white'
 							: 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white'}"
+						disabled={busy}
 						on:click={() => (mode = 'embeddings')}
 						aria-selected={mode === 'embeddings'}
 					>
@@ -251,7 +253,7 @@
 					disabled={busy || catalogLoading || !bertEntry}
 				>
 					{busy
-						? `正在${$collabState.phase === 'ready' ? '计算' : '准备模型'}`
+						? `正在${bertReady ? '计算' : '准备模型'}`
 						: mode === 'classification'
 							? '开始分类'
 							: '生成向量'}

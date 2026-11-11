@@ -101,7 +101,12 @@
 		'模型加载已完成'
 	);
 
-	$: overallStatusLabel = overallProgress >= 100 ? '已就绪' : '准备中';
+	$: overallStatusLabel =
+		$collabState.phase === 'failed'
+			? '准备失败'
+			: $collabState.phase === 'ready'
+				? '已就绪'
+				: '准备中';
 	$: networkStatusLabel =
 		$collabState.network.status === 'connected'
 			? '已连接'
@@ -135,7 +140,10 @@
 									边云协同
 								</h2>
 								<div
-									class="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-1 text-[12px] font-medium text-emerald-700 dark:bg-emerald-400/10 dark:text-emerald-300"
+									class="inline-flex items-center rounded-full px-2.5 py-1 text-[12px] font-medium {$collabState.phase ===
+									'failed'
+										? 'bg-red-50 text-red-700 dark:bg-red-400/10 dark:text-red-300'
+										: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-400/10 dark:text-emerald-300'}"
 								>
 									<span class="mr-1.5 h-1.5 w-1.5 rounded-full bg-current"></span>
 									{overallStatusLabel}
@@ -402,7 +410,10 @@
 									边云协同
 								</h2>
 								<div
-									class="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-1 text-[12px] font-medium text-emerald-700 dark:bg-emerald-400/10 dark:text-emerald-300"
+									class="inline-flex items-center rounded-full px-2.5 py-1 text-[12px] font-medium {$collabState.phase ===
+									'failed'
+										? 'bg-red-50 text-red-700 dark:bg-red-400/10 dark:text-red-300'
+										: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-400/10 dark:text-emerald-300'}"
 								>
 									<span class="mr-1.5 h-1.5 w-1.5 rounded-full bg-current"></span>
 									{overallStatusLabel}
