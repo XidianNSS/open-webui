@@ -1,10 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { get } from 'svelte/store';
-import { findReadyRuntimePair, type RuntimeSlotSnapshot } from './collabRuntime';
+import {
+	findReadyRuntimePair,
+	runtimeConfirmationSatisfied,
+	type RuntimeSlotSnapshot
+} from './collabRuntime';
 
 const model = 'Llama-3.2-3B-Instruct';
 const other = 'BERT-Base-Uncased';
-const catalog = [model, other].map((name) => ({
+const rawModel = 'DeepSeek-R1-Distill-Llama-8B';
+const catalog = [model, other, rawModel].map((name) => ({
 	model_type: name,
 	runtime_model_type: name,
 	architecture: name === other ? 'bert' : 'llama',
@@ -301,5 +306,54 @@ describe('runtime identity and model lifecycle', () => {
 		expect(ownershipChecks).toBe(2);
 		expect(get(module.collabState).phase).toBe('failed');
 		expect(triggers()).toHaveLength(1);
+	});
+	it('only accepts pending confirmation when the actual task strategy declares standard weights', () => {
+		const snapshot = [
+			slot('edge', { model_type: rawModel }),
+			slot('cloud', { model_type: rawModel, confirmation_status: 'pending' })
+		];
+		expect(findReadyRuntimePair(snapshot, 'session')).toBeNull();
+		const candidate = findReadyRuntimePair(snapshot, 'session', {
+			allowPendingConfirmation: true
+		})!;
+		expect(candidate).not.toBeNull();
+		expect(runtimeConfirmationSatisfied(candidate, { deployment_mode: 'standard' })).toBe(true);
+		expect(runtimeConfirmationSatisfied(candidate, { deployment_mode: 'encrypted' })).toBe(false);
+		expect(runtimeConfirmationSatisfied(candidate, {})).toBe(false);
+		expect(
+			findReadyRuntimePair(
+				[snapshot[0], { ...snapshot[1], confirmation_status: 'failed' }],
+				'session',
+				{ allowPendingConfirmation: true }
+			)
+		).toBeNull();
+	});
+	it('reuses completed ordinary 8B weights without dispatching even if crypto confirmation was skipped', async () => {
+		slots = [
+			slot('edge', { model_type: rawModel }),
+			slot('cloud', { model_type: rawModel, confirmation_status: 'pending' })
+		];
+		const original = fetchMock.getMockImplementation()!;
+		fetchMock.mockImplementation(async (url) =>
+			url.endsWith('/strategy')
+				? json({
+						...strategy(rawModel),
+						decision: { ...strategy(rawModel).decision, deployment_mode: 'standard' }
+					})
+				: original(url)
+		);
+		await module.startRealCollabPreparation(rawModel);
+		module.resetCollabState();
+		await module.restoreCollabRuntime();
+		await module.startRealCollabPreparation(rawModel);
+		expect(get(module.collabState).phase).toBe('ready');
+		expect(get(module.collabState).split.modelType).toBe(rawModel);
+		expect(triggers()).toHaveLength(0);
+	});
+	it('does not reuse an unconfirmed encrypted or unspecified deployment', async () => {
+		slots = [slot('edge'), slot('cloud', { confirmation_status: 'pending' })];
+		await expect(module.startRealCollabPreparation(model)).rejects.toThrow('完整性确认');
+		expect(triggers()).toHaveLength(0);
+		expect(get(module.collabState).phase).not.toBe('ready');
 	});
 });

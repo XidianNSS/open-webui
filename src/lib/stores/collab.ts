@@ -1,5 +1,9 @@
 import { get, writable } from 'svelte/store';
-import { findReadyRuntimePair, type RuntimeSlotSnapshot } from './collabRuntime';
+import {
+	findReadyRuntimePair,
+	runtimeConfirmationSatisfied,
+	type RuntimeSlotSnapshot
+} from './collabRuntime';
 import { withPreparationLock } from './collabPreparationLock';
 
 export type CollabPhase =
@@ -59,6 +63,7 @@ export interface StrategyLayerPartition {
 }
 
 export interface TaskStrategyDecision {
+	deployment_mode?: string | null;
 	edge_head_count_total?: number;
 	cloud_head_count_total?: number;
 	layer_partitions?: StrategyLayerPartition[];
@@ -768,7 +773,7 @@ export const restoreCollabRuntime = async () => {
 	const generation = preparationGeneration;
 	const sessionId = getSessionId()!;
 	const slots = await fetchRuntimeSlots();
-	const pair = findReadyRuntimePair(slots, sessionId);
+	const pair = findReadyRuntimePair(slots, sessionId, { allowPendingConfirmation: true });
 	if (!pair) {
 		if (
 			generation === preparationGeneration &&
@@ -788,6 +793,14 @@ export const restoreCollabRuntime = async () => {
 		task.status !== 'completed'
 	)
 		return;
+	if (
+		strategy.task_id !== task.task_id ||
+		strategy.model_type.toLowerCase() !== pair.edge.model_type?.toLowerCase() ||
+		!runtimeConfirmationSatisfied(pair, strategy.decision)
+	) {
+		if (get(collabState).phase === 'ready') resetCollabState();
+		return;
+	}
 	applyTaskToStore(task);
 	applyStrategyToStore(strategy);
 };
@@ -1736,7 +1749,9 @@ export const startRealCollabPreparation = async (
 		assertPreparationCurrent(generation);
 		const slots = await fetchRuntimeSlots();
 		assertPreparationCurrent(generation);
-		const pair = findReadyRuntimePair(slots, session.session_id);
+		const pair = findReadyRuntimePair(slots, session.session_id, {
+			allowPendingConfirmation: true
+		});
 		const matches = (name: string | null) =>
 			Boolean(name && findScheduleModelEntry(catalog, name)?.model_type === canonicalModelType);
 
@@ -1749,6 +1764,12 @@ export const startRealCollabPreparation = async (
 			assertPreparationCurrent(generation);
 			if (task.status !== 'completed' || !matches(strategy.model_type)) {
 				throw new Error('当前模型任务与资源状态不一致，请稍后重试');
+			}
+			if (
+				strategy.task_id !== task.task_id ||
+				!runtimeConfirmationSatisfied(pair, strategy.decision)
+			) {
+				throw new Error('当前模型尚未通过所需的完整性确认，请稍后重试');
 			}
 			stopTaskStatusUpdates();
 			applyTaskToStore(task);

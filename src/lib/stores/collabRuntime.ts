@@ -14,7 +14,11 @@ export interface RuntimeSlotSnapshot {
 }
 
 // A cached completed task alone does not prove that its weights are still allocated.
-export const findReadyRuntimePair = (slots: RuntimeSlotSnapshot[], sessionId: string) => {
+export const findReadyRuntimePair = (
+	slots: RuntimeSlotSnapshot[],
+	sessionId: string,
+	options: { allowPendingConfirmation?: boolean } = {}
+) => {
 	const owned = slots.filter(
 		(slot) =>
 			slot.owner_session_id === sessionId &&
@@ -25,7 +29,9 @@ export const findReadyRuntimePair = (slots: RuntimeSlotSnapshot[], sessionId: st
 			slot.model_state === 'ready' &&
 			slot.slot_state === 'bound' &&
 			slot.integrity_status === 'healthy' &&
-			slot.confirmation_status === 'passed'
+			(slot.confirmation_status === 'passed' ||
+				(options.allowPendingConfirmation &&
+					['pending', 'none'].includes(slot.confirmation_status)))
 	);
 	for (const edge of owned.filter((slot) => slot.role === 'edge')) {
 		const cloud = owned.find(
@@ -39,3 +45,15 @@ export const findReadyRuntimePair = (slots: RuntimeSlotSnapshot[], sessionId: st
 	}
 	return null;
 };
+
+// Ordinary weights skip the encrypted-runtime confirmation protocol. Only the
+// authenticated strategy for this task can establish that this is intentional.
+export const runtimeConfirmationSatisfied = (
+	pair: NonNullable<ReturnType<typeof findReadyRuntimePair>>,
+	decision: { deployment_mode?: string | null }
+) =>
+	[pair.edge, pair.cloud].every((slot) => slot.confirmation_status === 'passed') ||
+	(decision.deployment_mode === 'standard' &&
+		[pair.edge, pair.cloud].every((slot) =>
+			['passed', 'pending', 'none'].includes(slot.confirmation_status)
+		));
