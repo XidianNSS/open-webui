@@ -3,7 +3,10 @@ import { resolve } from 'node:path';
 
 const build = resolve(process.argv[2] ?? 'build');
 const entryDir = resolve(build, '_app/immutable/entry');
-const app = readdirSync(entryDir).find((file) => /^app\..*\.js$/.test(file));
+const shell = readFileSync(resolve(build, 'index.html'), 'utf8');
+const app = readdirSync(entryDir).find(
+	(file) => /^app\..*\.js$/.test(file) && shell.includes(file)
+);
 if (!existsSync(resolve(build, 'index.html')) || !app) throw new Error('Missing SPA build');
 const manifest = readFileSync(resolve(entryDir, app), 'utf8');
 for (const route of ['/(app)/bert', '/(app)/collab']) {
