@@ -345,6 +345,8 @@ describe('runtime identity and model lifecycle', () => {
 		await module.startRealCollabPreparation(rawModel);
 		module.resetCollabState();
 		await module.restoreCollabRuntime();
+		expect(get(module.collabState).phase).toBe('ready');
+		expect(get(module.collabState).split.modelType).toBe(rawModel);
 		await module.startRealCollabPreparation(rawModel);
 		expect(get(module.collabState).phase).toBe('ready');
 		expect(get(module.collabState).split.modelType).toBe(rawModel);
