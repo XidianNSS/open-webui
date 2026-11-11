@@ -153,6 +153,41 @@ class MetadataGenerationTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('<tags_task>', self.payload()['messages'][0]['content'])
         self.chats.update_chat_tags_by_id.assert_not_called()
 
+    async def test_local_task_model_selection_is_preserved(self):
+        self.models['model']['connection_type'] = 'local'
+        self.models['local-task'] = {'owned_by': 'ollama'}
+        self.config.TASK_MODEL = 'local-task'
+        self.config.TASK_MODEL_EXTERNAL = 'unused-external'
+        await self.run_handler()
+        self.assertEqual(self.payload()['model'], 'local-task')
+
+    async def test_direct_request_uses_its_own_model_and_parameters(self):
+        self.request.state.direct = True
+        self.request.state.model = {'id': 'model', 'owned_by': 'openai', 'info': {'params': {'max_tokens': 123}}}
+        self.config.TASK_MODEL_EXTERNAL = 'other'
+        self.models['other'] = {'owned_by': 'openai'}
+        await self.run_handler()
+        self.assertEqual(self.payload()['model'], 'model')
+        self.assertEqual(self.payload()['max_completion_tokens'], 123)
+
+    async def test_title_and_tags_keep_their_different_history_windows(self):
+        older = [
+            {'id': 'u0', 'role': 'user', 'parentId': None, 'content': 'OLDER QUESTION ZERO'},
+            {'id': 'a0', 'role': 'assistant', 'parentId': 'u0', 'content': 'OLDER ANSWER ZERO', 'model': 'model'},
+            {'id': 'u1', 'role': 'user', 'parentId': 'a0', 'content': 'OLDER QUESTION ONE'},
+            {'id': 'a1', 'role': 'assistant', 'parentId': 'u1', 'content': 'OLDER ANSWER ONE', 'model': 'model'},
+        ]
+        self.messages[0]['parentId'] = 'a1'
+        self.messages = older + self.messages
+        await self.run_handler()
+        content = self.payload()['messages'][0]['content']
+        title_block = content.split('<title_task>\n', 1)[1].split('\n</title_task>', 1)[0]
+        tags_block = content.split('<tags_task>\n', 1)[1].split('\n</tags_task>', 1)[0]
+        self.assertNotIn('OLDER QUESTION ZERO', title_block)
+        self.assertIn('OLDER QUESTION ZERO', tags_block)
+        self.assertIn('介绍肯尼迪', title_block)
+        self.assertIn('介绍肯尼迪', tags_block)
+
     async def test_tags_only_keeps_original_budget_and_single_call(self):
         await self.run_handler(title=False)
         payload = self.payload()
