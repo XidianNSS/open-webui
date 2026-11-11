@@ -3,6 +3,7 @@
 	import { onMount, tick, getContext, createEventDispatcher } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import Selector from './ModelSelector/Selector.svelte';
+	import { filterRuntimeModelsByCapability, scheduleModelCatalog } from '$lib/stores/collab';
 	import Tooltip from '../common/Tooltip.svelte';
 
 	import { updateUserSettings } from '$lib/apis/users';
@@ -13,6 +14,10 @@
 	export let disabled = false;
 
 	export let showSetDefault = true;
+
+	// Hover/settings refreshes may populate the shared store with encoder models.
+	// Keep the chat picker generation-only at its rendering boundary.
+	$: chatModels = filterRuntimeModelsByCapability($models, $scheduleModelCatalog, 'generation');
 
 	const saveDefaultModel = async () => {
 		const hasEmptyModel = selectedModels.filter((it) => it === '');
@@ -72,9 +77,9 @@
 		});
 	}
 
-	$: if (selectedModels.length > 0 && $models.length > 0) {
+	$: if (selectedModels.length > 0 && $scheduleModelCatalog.length > 0) {
 		const _selectedModels = selectedModels.map((model) =>
-			$models.map((m) => m.id).includes(model) ? model : ''
+			chatModels.map((m) => m.id).includes(model) ? model : ''
 		);
 
 		if (JSON.stringify(_selectedModels) !== JSON.stringify(selectedModels)) {
@@ -91,7 +96,7 @@
 					<Selector
 						id={`${selectedModelIdx}`}
 						placeholder={$i18n.t('Select a model')}
-						items={$models.map((model) => ({
+						items={chatModels.map((model) => ({
 							value: model.id,
 							label: model.name,
 							model: model
