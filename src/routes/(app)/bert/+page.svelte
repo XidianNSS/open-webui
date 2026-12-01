@@ -20,7 +20,7 @@
 	type WorkspaceMode = 'classification' | 'embeddings';
 
 	let mode: WorkspaceMode = 'classification';
-	let text = 'Apple announced a new processor for its next generation of computers.';
+	let text = '研究团队发布了新一代处理器，芯片采用先进制程并支持高性能计算。';
 	let busy = false;
 	let catalogLoading = true;
 	let error = '';
@@ -28,10 +28,14 @@
 	let embeddingResponse: BertEmbeddingResponse | null = null;
 	let activeController: AbortController | null = null;
 
+	const erlangshen = 'Erlangshen-MegatronBert-3.9B-Chinese';
+	$: bertEntry =
+		findScheduleModelEntry($scheduleModelCatalog, erlangshen) ??
+		findScheduleModelEntry($scheduleModelCatalog, 'BERT-Base-Uncased');
+	$: embeddingWidth = bertEntry?.model_type === erlangshen ? 2816 : 768;
 	$: bertReady =
-		$collabState.phase === 'ready' &&
-		$collabState.split?.modelType?.toLowerCase() === 'bert-base-uncased';
-	$: bertEntry = findScheduleModelEntry($scheduleModelCatalog, 'BERT-Base-Uncased');
+		Boolean(bertEntry) && $collabState.phase === 'ready' &&
+		$collabState.split?.modelType?.toLowerCase() === bertEntry?.model_type.toLowerCase();
 	$: embedding = embeddingResponse?.data?.[0]?.embedding ?? [];
 	$: vectorMaximum = Math.max(...embedding.map((value) => Math.abs(value)), 0.000001);
 	$: vectorBars = embedding
@@ -65,26 +69,26 @@
 
 	onDestroy(() => activeController?.abort());
 
-	const prepareBert = async () => {
-		if (!bertEntry) throw new Error('BERT-Base-Uncased 不在当前正式调度目录中');
+	const prepareEncoder = async () => {
+		if (!bertEntry) throw new Error('当前正式调度目录没有可用的编码模型');
 		const capability = mode === 'classification' ? 'text_classification' : 'embeddings';
 		if (!modelSupportsCapability(bertEntry, capability)) {
-			throw new Error(`当前 BERT 部署不支持 ${capability}`);
+			throw new Error(`当前编码模型不支持 ${capability}`);
 		}
 
 		await startRealCollabPreparation(bertEntry.model_type, {
 			edgeModel: bertEntry.runtime_model_type,
 			cloudModel: bertEntry.runtime_model_type,
-			totalLayers: 12,
-			cutLayer: 0,
-			strategy: 'BERT 固定编码切分'
+			totalLayers: bertEntry.model_type === erlangshen ? 48 : 12,
+			cutLayer: bertEntry.model_type === erlangshen ? 8 : 0,
+			strategy: '固定编码切分'
 		});
 	};
 
 	const run = async () => {
 		const input = text.trim();
 		if (!input) {
-			toast.error('请输入需要分析的英文文本');
+			toast.error('请输入需要分析的文本');
 			return;
 		}
 		if (input.length > 16384) {
@@ -100,7 +104,7 @@
 		embeddingResponse = null;
 
 		try {
-			await prepareBert();
+			await prepareEncoder();
 			if (activeController?.signal.aborted) return;
 			const token = localStorage.token;
 			if (!token) throw new Error('OpenWebUI 登录状态已失效，请重新登录');
@@ -120,14 +124,14 @@
 					activeController.signal
 				);
 				const responseEmbedding = response.data?.[0]?.embedding ?? [];
-				if (responseEmbedding.length !== 768) {
-					throw new Error(`BERT 返回了 ${responseEmbedding.length} 维向量，预期为 768 维`);
+				if (responseEmbedding.length !== embeddingWidth) {
+					throw new Error(`模型返回了 ${responseEmbedding.length} 维向量，预期为 ${embeddingWidth} 维`);
 				}
 				embeddingResponse = response;
 			}
 		} catch (runError) {
 			if (runError instanceof DOMException && runError.name === 'AbortError') return;
-			error = runError instanceof Error ? runError.message : 'BERT 请求失败';
+			error = runError instanceof Error ? runError.message : '编码请求失败';
 			toast.error(error);
 		} finally {
 			busy = false;
@@ -137,7 +141,7 @@
 </script>
 
 <svelte:head>
-	<title>BERT 工作台</title>
+	<title>文本工作台</title>
 </svelte:head>
 
 <div
@@ -155,12 +159,14 @@
 					<h1
 						class="mt-2 text-3xl font-semibold tracking-[-0.035em] text-slate-950 dark:text-white md:text-4xl"
 					>
-						BERT 文本工作台
+						文本工作台
 					</h1>
 					<p class="mt-3 text-sm leading-6 text-slate-600 dark:text-slate-300">
-						将英文文本转换为 768 维语义向量，或使用 AG News
-						分类头判断新闻主题。请求会先确认边云模型完整性与运行状态。
+						生成 {embeddingWidth} 维文本向量，或对新闻进行国际、体育、商业与科技四类主题分类。
 					</p>
+					{#if bertEntry}
+						<p class="mt-2 text-sm text-slate-600 dark:text-slate-300">{bertEntry.model_type}</p>
+					{/if}
 				</div>
 
 				<div
@@ -192,7 +198,7 @@
 				<div
 					class="grid grid-cols-2 rounded-2xl bg-slate-200/70 p-1 dark:bg-black/20"
 					role="tablist"
-					aria-label="BERT 功能"
+					aria-label="文本处理功能"
 				>
 					<button
 						type="button"
@@ -224,7 +230,7 @@
 					for="bert-input"
 					class="mt-6 block text-sm font-semibold text-slate-800 dark:text-slate-100"
 				>
-					英文文本
+					输入文本
 				</label>
 				<textarea
 					id="bert-input"
@@ -232,7 +238,7 @@
 					rows="10"
 					maxlength="16384"
 					class="mt-2 w-full resize-y rounded-2xl border border-slate-200 bg-white px-4 py-3 text-[15px] leading-6 text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-sky-400 focus:ring-4 focus:ring-sky-100 dark:border-white/10 dark:bg-[#0B1220] dark:text-white dark:focus:border-sky-400 dark:focus:ring-sky-400/10"
-					placeholder="输入一段英文新闻或普通文本"
+					placeholder="输入一段中文或英文文本"
 				></textarea>
 
 				<div
@@ -241,7 +247,7 @@
 					<span
 						>{mode === 'classification'
 							? '分类标签：国际、体育、商业、科技'
-							: '输出 BERT pooler 向量'}</span
+							: '输出文本嵌入向量'}</span
 					>
 					<span class="font-mono">{text.length} / 16384</span>
 				</div>
@@ -263,7 +269,7 @@
 					<p class="mt-3 text-xs text-slate-500">正在读取正式模型目录…</p>
 				{:else if !bertEntry}
 					<p class="mt-3 text-xs font-medium text-amber-700 dark:text-amber-300">
-						当前调度服务未提供 BERT。
+						当前调度服务没有可用的编码模型。
 					</p>
 				{/if}
 			</section>
@@ -283,7 +289,7 @@
 					<span
 						class="rounded-full bg-slate-100 px-2.5 py-1 font-mono text-[10px] text-slate-500 dark:bg-white/[0.06] dark:text-slate-300"
 					>
-						BERT-Base-Uncased
+						{bertEntry?.model_type ?? '编码模型'}
 					</span>
 				</div>
 
@@ -381,7 +387,7 @@
 						>
 							<div
 								class="flex h-40 items-center gap-[2px] overflow-hidden"
-								aria-label="768 维向量抽样信号图"
+								aria-label={`${embeddingWidth} 维向量抽样信号图`}
 							>
 								{#each vectorBars as bar}
 									<div class="flex h-full min-w-[2px] flex-1 items-center">
@@ -411,7 +417,7 @@
 							<div
 								class="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-slate-200 bg-slate-50 font-mono text-sm text-slate-400 dark:border-white/10 dark:bg-white/[0.04]"
 							>
-								768
+								{embeddingWidth}
 							</div>
 							<p class="mt-4 text-sm leading-6 text-slate-500 dark:text-slate-400">
 								{busy
