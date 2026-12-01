@@ -109,6 +109,42 @@ afterEach(() => {
 });
 const triggers = () => fetchMock.mock.calls.filter(([url]) => url.endsWith('/schedule/trigger'));
 
+it('clears readiness after release confirmation and keeps the session', async () => {
+	await module.startRealCollabPreparation(model);
+	fetchMock.mockResolvedValueOnce(json({ task_id: 'task-ready', status: 'released' }));
+	await module.releaseCollabModel();
+	expect(fetchMock).toHaveBeenLastCalledWith(expect.stringContaining('/tasks/task-ready/release'), expect.objectContaining({
+		method: 'POST',
+		headers: { Authorization: 'Bearer test-token', 'Session-Id': 'session' }
+	}));
+	expect(get(module.collabState).phase).toBe('idle');
+	expect(storage.get('edge_session_id')).toBe('session');
+	expect(get(module.collabModelReleasing)).toBe(false);
+});
+
+it('keeps the current task available for retry after a release error', async () => {
+	await module.startRealCollabPreparation(model);
+	fetchMock.mockResolvedValueOnce(json({ detail: '仍有推理请求' }, 409));
+	await expect(module.releaseCollabModel()).rejects.toThrow('仍有推理请求');
+	expect(get(module.collabState).taskId).toBe('task-ready');
+	expect(get(module.collabModelReleasing)).toBe(false);
+	fetchMock.mockResolvedValueOnce(json({ task_id: 'task-ready', status: 'already_released' }));
+	await module.releaseCollabModel();
+	expect(get(module.collabState).phase).toBe('idle');
+});
+
+it('restores the manual retry control for a partially released allocation', async () => {
+	slots = [
+		slot('edge', { model_state: 'empty', last_error: 'manual_release_incomplete' }),
+		slot('cloud', { last_error: 'manual_release_incomplete' })
+	];
+	await module.restoreCollabRuntime();
+	expect(get(module.collabReleaseRetryTaskId)).toBe('task-ready');
+	fetchMock.mockResolvedValueOnce(json({ task_id: 'task-ready', status: 'released' }));
+	await module.releaseCollabModel();
+	expect(get(module.collabReleaseRetryTaskId)).toBeNull();
+});
+
 describe('runtime identity and model lifecycle', () => {
 	it('requires both healthy, matching slots owned by this session', () => {
 		expect(findReadyRuntimePair(pair(), 'session')).not.toBeNull();

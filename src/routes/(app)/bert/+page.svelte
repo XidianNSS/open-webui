@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { toast } from 'svelte-sonner';
+	import ReleaseModelButton from '$lib/components/collab/ReleaseModelButton.svelte';
 
 	import {
 		classifyBertText,
@@ -9,6 +10,7 @@
 		type BertEmbeddingResponse
 	} from '$lib/apis/modelsplit';
 	import {
+		collabModelReleasing,
 		collabState,
 		findScheduleModelEntry,
 		loadScheduleModelCatalog,
@@ -181,6 +183,7 @@
 									: 'bg-slate-400'}"
 						></span>
 						{bertReady ? '边云运行时已就绪' : busy ? '正在准备边云运行时' : '将在请求时准备模型'}
+						<ReleaseModelButton disabled={busy} />
 					</div>
 					{#if $collabState.taskId}
 						<div class="mt-1 font-mono text-[10px] text-slate-500 dark:text-slate-400">
@@ -256,7 +259,7 @@
 					type="button"
 					class="mt-5 flex w-full items-center justify-center rounded-2xl bg-slate-950 px-4 py-3 text-sm font-semibold text-white transition hover:bg-sky-700 focus:outline-none focus:ring-4 focus:ring-sky-200 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400 dark:focus:ring-sky-400/20"
 					on:click={run}
-					disabled={busy || catalogLoading || !bertEntry}
+					disabled={busy || $collabModelReleasing || catalogLoading || !bertEntry}
 				>
 					{busy
 						? `正在${bertReady ? '计算' : '准备模型'}`

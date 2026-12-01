@@ -1,5 +1,6 @@
 import { get, writable } from 'svelte/store';
 import {
+	findIncompleteReleaseTaskId,
 	findReadyRuntimePair,
 	runtimeConfirmationSatisfied,
 	type RuntimeSlotSnapshot
@@ -489,6 +490,8 @@ const initialState: CollabState = {
 
 export const collabState = writable<CollabState>({ ...initialState });
 export const scheduleModelCatalog = writable<ScheduleModelCatalogEntry[]>([]);
+export const collabModelReleasing = writable(false);
+export const collabReleaseRetryTaskId = writable<string | null>(null);
 
 let pollTimer: number | null = null;
 const TASK_POLL_INTERVAL_MS = 1000;
@@ -659,6 +662,7 @@ export const resetCollabState = () => {
 	strategyLoadingTaskIds.clear();
 	activePreparationModelType = null;
 	activePreparationPromise = null;
+	collabReleaseRetryTaskId.set(null);
 	collabState.set({
 		...initialState,
 		token: getOpenWebUIToken(),
@@ -769,10 +773,11 @@ export const loadScheduleModelCatalog = async (
 };
 
 export const restoreCollabRuntime = async () => {
-	if (!isBrowser || activePreparationPromise || !getSessionId()) return;
+	if (!isBrowser || activePreparationPromise || get(collabModelReleasing) || !getSessionId()) return;
 	const generation = preparationGeneration;
 	const sessionId = getSessionId()!;
 	const slots = await fetchRuntimeSlots();
+	if (generation !== preparationGeneration || getSessionId() !== sessionId) return;
 	const pair = findReadyRuntimePair(slots, sessionId, { allowPendingConfirmation: true });
 	if (!pair) {
 		if (
@@ -781,8 +786,10 @@ export const restoreCollabRuntime = async () => {
 			get(collabState).phase === 'ready'
 		)
 			resetCollabState();
+		collabReleaseRetryTaskId.set(findIncompleteReleaseTaskId(slots, sessionId));
 		return;
 	}
+	collabReleaseRetryTaskId.set(null);
 	const [task, strategy] = await Promise.all([
 		getTaskStatus(pair.edge.task_id!),
 		getTaskStrategy(pair.edge.task_id!)
@@ -905,6 +912,40 @@ export const closeCollabSession = async (
 	}
 
 	if (closeError && !options.suppressErrors) throw closeError;
+};
+
+export const releaseCollabModel = async () => {
+	if (get(collabModelReleasing)) return;
+	const { phase, taskId: readyTaskId } = get(collabState);
+	const taskId = get(collabReleaseRetryTaskId) ?? (phase === 'ready' ? readyTaskId : null);
+	if (!taskId) throw new Error('当前没有可以释放的模型');
+	if (activePreparationPromise) throw new Error('模型正在准备，请等待完成后再释放');
+
+	const sessionId = getSessionId();
+	const token = getOpenWebUIToken();
+	const generation = ++preparationGeneration;
+	const headers = getAuthorizedHeaders({ includeSessionId: true });
+	collabModelReleasing.set(true);
+	try {
+		await withPreparationLock(async (assertOwned) => {
+			await assertOwned();
+			if (generation !== preparationGeneration || getSessionId() !== sessionId || getOpenWebUIToken() !== token)
+				throw new Error('协同会话已变化，请重试');
+			if (USE_MOCK_CLOUD_API) return;
+			const response = await fetch(`${API_BASE}/schedule/tasks/${encodeURIComponent(taskId)}/release`, {
+				method: 'POST',
+				headers,
+				signal: AbortSignal.timeout(45000)
+			});
+			const data = await parseJsonSafely(response);
+			if (!response.ok || data?.task_id !== taskId || !['released', 'already_released'].includes(data.status)) {
+				throw new Error(extractErrorMessage(data, '未能确认两端均已释放，请重试'));
+			}
+		});
+		if (generation === preparationGeneration && getSessionId() === sessionId) resetCollabState();
+	} finally {
+		collabModelReleasing.set(false);
+	}
 };
 
 const inferUiPhase = (task: BackendTask): CollabPhase => {
@@ -1718,6 +1759,7 @@ export const startRealCollabPreparation = async (
 ) => {
 	const requestedModelKey = normalizeModelKey(modelType);
 	if (!requestedModelKey) throw new Error('未指定需要调度的模型');
+	if (get(collabModelReleasing)) throw new Error('正在释放模型，请稍后重试');
 
 	if (activePreparationPromise) {
 		if (normalizeModelKey(activePreparationModelType) === requestedModelKey)

@@ -187,6 +187,7 @@
 	};
 
 	let taskIds = null;
+	let submittingChat = 0;
 
 	// Chat Input
 	let prompt = '';
@@ -2004,7 +2005,16 @@
 		await sendMessage(history, userMessageId, { newChat: true });
 	};
 
-	const sendMessage = async (
+	const sendMessage = async (...args: Parameters<typeof prepareAndSendMessage>) => {
+		submittingChat += 1;
+		try {
+			await prepareAndSendMessage(...args);
+		} finally {
+			submittingChat -= 1;
+		}
+	};
+
+	const prepareAndSendMessage = async (
 		_history,
 		parentId: string,
 		{
@@ -2865,6 +2875,7 @@
 						title={$chatTitle}
 						bind:selectedModels
 						{preparingSelectedModel}
+						runtimeBusy={submittingChat > 0 || Boolean(taskIds?.length)}
 						onPrepareModel={ensureCollabReadyForSelectedModel}
 						shareEnabled={!!history.currentId}
 						{initNewChat}

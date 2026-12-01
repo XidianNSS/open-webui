@@ -11,7 +11,18 @@ export interface RuntimeSlotSnapshot {
 	active_request_count: number;
 	integrity_status: string;
 	confirmation_status: string;
+	last_error?: string | null;
 }
+
+export const findIncompleteReleaseTaskId = (slots: RuntimeSlotSnapshot[], sessionId: string) => {
+	const owned = slots.filter((slot) => slot.owner_session_id === sessionId);
+	const edge = owned.find((slot) => slot.role === 'edge' && slot.task_id && slot.owner_binding_id);
+	if (!edge) return null;
+	const cloud = owned.find((slot) => slot.role === 'cloud' &&
+		slot.task_id === edge.task_id && slot.owner_binding_id === edge.owner_binding_id);
+	if (!cloud) return null;
+	return [edge, cloud].some((slot) => slot.last_error === 'manual_release_incomplete') ? edge.task_id : null;
+};
 
 // A cached completed task alone does not prove that its weights are still allocated.
 export const findReadyRuntimePair = (

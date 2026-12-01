@@ -41,8 +41,9 @@
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 
 	import CollabBadge from '$lib/components/collab/CollabBadge.svelte';
+	import ReleaseModelButton from '$lib/components/collab/ReleaseModelButton.svelte';
 
-	import { collabState, findScheduleModelEntry, scheduleModelCatalog } from '$lib/stores/collab';
+	import { collabModelReleasing, collabState, findScheduleModelEntry, scheduleModelCatalog } from '$lib/stores/collab';
 
 	const i18n = getContext('i18n');
 	const dispatch = createEventDispatcher();
@@ -56,6 +57,7 @@
 	export let selectedModels: string[];
 	export let showModelSelector = true;
 	export let preparingSelectedModel = false;
+	export let runtimeBusy = false;
 	export let onPrepareModel: () => Promise<boolean> = async () => false;
 	$: selectedEntry = findScheduleModelEntry($scheduleModelCatalog, selectedModels?.[0] ?? '');
 	$: selectedModelReady = Boolean(
@@ -142,6 +144,7 @@
 
 						<div class="flex flex-nowrap items-center shrink-0">
 							<CollabBadge />
+							<ReleaseModelButton disabled={runtimeBusy || preparingSelectedModel} />
 							{#if selectedEntry && $collabState.phase === 'ready' && !selectedModelReady}
 								<span
 									class="ml-2 max-w-52 truncate text-xs text-slate-500"
@@ -154,7 +157,7 @@
 								<button
 									type="button"
 									class="ml-2 rounded-lg px-2 py-1 text-xs text-sky-700 hover:bg-sky-50 disabled:opacity-50 dark:text-sky-300"
-									disabled={preparingSelectedModel}
+									disabled={preparingSelectedModel || $collabModelReleasing}
 									on:click={() => onPrepareModel()}
 									title="选择模型不会自动加载；同模型复用，切换模型前需确认"
 								>
